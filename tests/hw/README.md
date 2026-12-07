@@ -9,7 +9,7 @@ are **manual** and are **not** run by `make test`. Record every run in
 | Category      | Location      | Hardware                      | How it runs        |
 |---------------|---------------|-------------------------------|--------------------|
 | Software-only | `tests/unit/` | none; does not link any GPIO backend | `make test-unit` |
-| Mocked HW     | `tests/mock/` | none; scripted `gpio_mock` with a virtual clock, and `fake_rpicam` in place of the camera | `make test-mock` |
+| Mocked HW     | `tests/mock/` | none; scripted `gpio_mock` with a virtual clock, `fake_rpicam` in place of the camera, `fake_ffmpeg` in place of FFmpeg | `make test-mock` |
 | Physical HW   | `tests/hw/`   | Pi 3B + PIR + HC-SR04 (+ OV5647 for HW-CAM) | by hand, this file |
 
 `make test-unit` and `make test-mock` pass without hardware. They do not show
@@ -113,3 +113,28 @@ with `ffprobe` (about 5 s of frames).
 | Recorder missing | `--record --vid-bin=/nonexistent/rpicam-vid --duration-s=1` | 2 |
 | Directory missing | `--record --dir=/nonexistent/video --duration-s=1` | 5 |
 | Directory read-only | `--record --dir=<a chmod 555 dir> --duration-s=1` | 6 |
+
+## Frame extraction (Phase 8, slice 1)
+
+These run real FFmpeg on recordings from `crop_cam`. Frames go to `data/frames/` (see `docs/frames.md`).
+
+**HW-FRM-1: valid recording.** `./build/crop_frames data/video/<5 s recording>.h264`
+Pass if: about 5 frames; each file starts `P6\n640 480\n255\n`; no `.part` directory is left.
+Also open one frame with an image viewer (or use `--format=jpg`).
+
+**HW-FRM-2: very short recording.** `./build/crop_cam --record --duration-s=1`, then
+`crop_frames` on it at the default interval and with `--interval-ms=200`.
+Pass if: at least 1 frame at 1000 ms, and more at 200 ms (consistent with `ffprobe`'s frame count).
+
+**HW-FRM-3 to HW-FRM-7: faults.** Each must print its specific reason and exit non-zero:
+
+| Test | Input | Expected exit |
+|---|---|---|
+| HW-FRM-3 | nonexistent video | 2 |
+| HW-FRM-4 | 0-byte file / text file named `.h264` | 3 / 9 (ffmpeg's error) |
+| HW-FRM-5 | `--dir=/proc/frames` / a chmod 555 directory | 6 / 7 |
+| HW-FRM-7 | `--ffmpeg-bin=/nonexistent/ffmpeg` | 5 |
+
+**HW-FRM-6: no overwriting.** Record `sha256sum` of several videos. Run `crop_frames` on all of them,
+then save `stat -c '%n %s %Y'` of every frame. Run it again.
+Pass if: there is a new run directory per video per run, the first run's frames are unchanged, and `sha256sum -c` passes.

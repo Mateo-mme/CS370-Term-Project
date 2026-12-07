@@ -21,11 +21,16 @@ HW_SRCS    := src/gpio_libgpiod.c
 # Standalone camera capture (Phase 7): runs rpicam-* as child processes.
 # Independent of GPIO and libgpiod; reuses only mono_clock.
 CAM_SRCS   := src/camera.c src/proc.c src/camera_run.c
+# Frame extraction (Phase 8, slice 1): runs ffmpeg as a child process.
+# Reuses proc.c and camera.c's directory checks; independent of detection.
+FRAMES_SRCS := src/frames.c src/frames_run.c
 
 LOGIC_OBJS := $(LOGIC_SRCS:src/%.c=$(BUILD)/%.o)
 MOCK_OBJS  := $(MOCK_SRCS:src/%.c=$(BUILD)/%.o)
 HW_OBJS    := $(HW_SRCS:src/%.c=$(BUILD)/%.o)
 CAM_OBJS   := $(CAM_SRCS:src/%.c=$(BUILD)/%.o) $(BUILD)/mono_clock.o
+FRAMES_OBJS := $(FRAMES_SRCS:src/%.c=$(BUILD)/%.o) $(BUILD)/proc.o $(BUILD)/camera.o \
+               $(BUILD)/mono_clock.o
 TEST_HDRS  := $(wildcard src/*.h) $(wildcard tests/*.h tests/mock/*.h)
 
 UNIT_TESTS := $(patsubst tests/unit/%.c,$(BUILD)/tests/unit/%,$(wildcard tests/unit/*.c))
@@ -33,7 +38,7 @@ MOCK_TESTS := $(patsubst tests/mock/%.c,$(BUILD)/tests/mock/%,$(wildcard tests/m
 
 .PHONY: all tools test test-unit test-mock check-flags bench transcripts clean
 
-all: $(BUILD)/crop_guard $(BUILD)/crop_cam tools
+all: $(BUILD)/crop_guard $(BUILD)/crop_cam $(BUILD)/crop_frames tools
 
 # Latency benchmark tools (Phase 5); see tools/bench.sh.
 tools: $(BUILD)/tools/stimulus $(BUILD)/tools/analyze
@@ -50,6 +55,9 @@ $(BUILD)/crop_guard: $(BUILD)/main.o $(LOGIC_OBJS) $(MOCK_OBJS) $(HW_OBJS)
 	$(CC) $(ALL_CFLAGS) -o $@ $^ $(LDLIBS_HW)
 
 $(BUILD)/crop_cam: $(BUILD)/cam_main.o $(CAM_OBJS)
+	$(CC) $(ALL_CFLAGS) -o $@ $^
+
+$(BUILD)/crop_frames: $(BUILD)/frames_main.o $(FRAMES_OBJS)
 	$(CC) $(ALL_CFLAGS) -o $@ $^
 
 $(BUILD)/%.o: src/%.c $(wildcard src/*.h) | $(BUILD)
@@ -80,6 +88,21 @@ $(BUILD)/tests/mock/test_camera_proc: tests/mock/test_camera_proc.c $(CAM_OBJS) 
 		$(BUILD)/tests/mock/fakes/fake_rpicam $(TEST_HDRS)
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(ALL_CFLAGS) -o $@ $< $(CAM_OBJS)
+
+# Frame-extraction tests (Phase 8, slice 1); test_frames_proc runs a fake
+# ffmpeg (tests/mock/fakes/fake_ffmpeg.c) instead of the real one.
+$(BUILD)/tests/unit/test_frames: tests/unit/test_frames.c $(BUILD)/frames.o $(TEST_HDRS)
+	@mkdir -p $(dir $@)
+	$(CC) $(CPPFLAGS) $(ALL_CFLAGS) -o $@ $< $(BUILD)/frames.o
+
+$(BUILD)/tests/mock/fakes/fake_ffmpeg: tests/mock/fakes/fake_ffmpeg.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CPPFLAGS) $(ALL_CFLAGS) -o $@ $<
+
+$(BUILD)/tests/mock/test_frames_proc: tests/mock/test_frames_proc.c $(FRAMES_OBJS) \
+		$(BUILD)/tests/mock/fakes/fake_ffmpeg $(TEST_HDRS)
+	@mkdir -p $(dir $@)
+	$(CC) $(CPPFLAGS) $(ALL_CFLAGS) -o $@ $< $(FRAMES_OBJS)
 
 test: test-unit test-mock
 

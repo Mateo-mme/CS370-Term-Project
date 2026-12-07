@@ -46,6 +46,23 @@ Platform for these runs: kernel 6.18.65+rpt-rpi-v8, rpicam-apps 1.15.0, libcamer
 | 2026-12-06 | HW-CAM-4  | `--record --duration-s=20`, SIGINT after 5 s | "recording interrupted: stopped on request after 5137 ms", exit 13, no rpicam-vid left, `.part` 1 587 090 B decodes to 95 frames | pass |
 | 2026-12-06 | HW-CAM-5  | the five fault commands | `--camera=1` → exit 3; missing probe utility → 2; missing recorder → 2 (no files left); missing directory → 5; read-only directory → 6. Each printed its specific reason | pass |
 
+## Frame extraction (Phase 8, slice 1)
+
+Real ffmpeg 7.1.5 on the Pi. Only runs with actual output are recorded.
+
+| Date       | Test      | Command (abridged) | Observed | Result |
+|------------|-----------|--------------------|----------|--------|
+| 2026-12-07 | HW-FRM-1  | `crop_frames data/video/cam_20261206T234802_000.h264` (5 s recording, default 1000 ms, width 640) | "5 frame(s) -> data/frames/cam_20261206T234802_000_20261207T002338_000 (elapsed 3335 ms)", exit 0. Five files of 921 615 B each; header `P6\n640 480\n255\n`; `ffmpeg.log` empty; no `.part` left | pass (frames not yet viewed by a person) |
+| 2026-12-07 | HW-FRM-2  | `crop_cam --record --duration-s=1`, then `crop_frames` at 1000 ms and at `--interval-ms=200` | Recording `cam_20261207T002351_000.h264`, 317 697 B; ffprobe decodes only **21 frames (≈0.7 s at 30 fps)**: a "1 s" recording is shorter than 1 s. 1000 ms → 1 frame (1457 ms); 200 ms → 4 frames (1924 ms); exit 0 | pass |
+| 2026-12-07 | HW-FRM-3  | `crop_frames data/video/nope.h264` | "input video does not exist: … No such file or directory", exit 2 | pass |
+| 2026-12-07 | HW-FRM-4  | a text file named `fake.h264`; a 0-byte `empty.h264` | text: ffmpeg exit 69, "Nothing was written into output file…", reported as "ffmpeg exited with an error", exit 9, `.part` kept; empty: "input video is empty: 0 bytes", exit 3 (ffmpeg not started) | pass |
+| 2026-12-07 | HW-FRM-5  | `--dir=/proc/frames`; `--dir=<chmod 555 dir>` | "frames directory cannot be created", exit 6; "frames directory not writable: Permission denied", exit 7 | pass |
+| 2026-12-07 | HW-FRM-6  | 3 videos (5 s, 5 s, short), run twice into one directory | Both runs: "3 ok, 0 failed, 11 frame(s) total". 6 distinct run directories; all 11 run-1 frame files unchanged (name, size, mtime); `sha256sum -c` of the 3 source videos OK. The runs fell in different seconds, so the same-second sequence number (`_001`) was exercised only by the mock test | pass |
+| 2026-12-07 | HW-FRM-7  | `--ffmpeg-bin=/nonexistent/ffmpeg` | "frame-extraction utility (ffmpeg) not available: … No such file or directory", exit 5 | pass |
+| 2026-12-07 | JPG output | `--format=jpg --width=0` | 5 frames; `file`: JPEG 1296x972 | pass |
+| 2026-12-07 | Phase 7 regression | `crop_cam --check`; `crop_cam --record --duration-s=5 --verify` | camera available, exit 0; saved 2 511 566 B, 151 frames, exit 0 | pass |
+| 2026-12-07 | timing | the runs above | 5 s recording → 5 PPM frames at 640 px in 3.1–3.3 s of wall time (software H.264 decoding on the A53s) | observation |
+
 ## Notes
 
 - **Stimulus spacing bug (found on hardware, fixed):** the first version
