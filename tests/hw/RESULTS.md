@@ -127,6 +127,19 @@ Not yet run: HW-FE-1 with a real bird.
 
 Not yet run: HW-INV-3 B without the operator's hand in the ultrasonic beam; HW-INV-4; HW-INV-5. Not yet recorded: what stopped the PIR false triggers.
 
+## Supervision and fault recovery (slice 3)
+
+Development runs by Claude Code during implementation (short; not the HW-SUP procedures).
+
+| Date       | Test      | Command (abridged) | Observed | Result |
+|------------|-----------|--------------------|----------|--------|
+| 2026-12-07 | crop_sensor alone, both sensors | `(sleep .3; echo "range on"; sleep .5; echo "range off"; sleep 1.3) \| crop_sensor --sensor=hcsr04`; `crop_sensor --sensor=pir` for 2.2 s | hcsr04: `hello`, 6 `ev distance` (29.57–30.11 cm, ok=1, lat 20.7–94.2 µs) only while ranging was on, then heartbeats; exit 0 on stdin EOF. pir: `hello`, 2 heartbeats, 0 events, exit 0 | pass |
+| 2026-12-07 | kill both sensor processes (dev run, HW-SUP-1 shape) | `crop_guard --duration-s=14 --range=always --resource-s=2 --heartbeat-s=5 ...`; `tools/inject.sh pir` at ≈3 s, `tools/inject.sh hcsr04` at ≈7 s | pir killed: `process_exit reason=signal:9` 16:22:22.406Z → `degraded mode=distance_only` → `process_up restarts=1` 16:22:23.453 → `restored mode=both` (1.05 s). hcsr04: `process_exit` 16:22:26.436 → `degraded mode=motion_only` → up 16:22:27.465 → `restored` (1.03 s). 129 distance rows in 14 s, store_errors=0; `resources.csv` every 2 s with the new pids; RSS crop_guard 1600–1604 kB, children ≈1488–1492 kB once running; CPU ≤ 1.0 % per process; crop_guard cpu_pct=0.229 over the run | pass |
+| 2026-12-07 | PIR line busy (a stray `crop_sensor --sensor=pir` held GPIO26 for 6 s) | `crop_guard --duration-s=12 --range=motion ...` | pir child: `exit:3(gpio_unavailable)`, restarts after 1, 2, 4 s; `degraded mode=distance_only` after the 5 s startup grace; HC-SR04 ranged continuously (21 readings); 4th start succeeded once the line was free → `restored mode=both`. First run logged `closed_stdout(gpio_unavailable)` for 2 attempts (exit/EOF race); fixed (200 ms wait for the exit status), rerun showed `exit:3(gpio_unavailable)` for all 3 | pass after fix |
+| 2026-12-07 | valgrind, real processes | `valgrind --leak-check=full crop_guard --duration-s=5 --range=always ...`; `valgrind crop_sensor --sensor=hcsr04` | no errors, no definite leaks; exit 0 | pass |
+
+Not yet run: HW-SUP-1 by the operator, HW-SUP-2 (unplugged HC-SR04), HW-SUP-3 (≥ 1 h soak), HW-SUP-4 (`--arch=single` benchmark).
+
 ## Notes
 
 - **Stimulus spacing bug (found on hardware, fixed):** the first version

@@ -40,7 +40,7 @@ static void store_event(pipe_ctx *p, event_record *r)
     r->mode = pipeline_mode_name(p->cfg->mode);
     p->clk->wall(p->clk->ctx, &r->t_wall);
 
-    if (csv_store_append(p->store, r) == 0) {
+    if (!p->store || csv_store_append(p->store, r) == 0) {
         p->stats->events++;
     } else {
         if (p->stats->store_errors++ == 0)
@@ -71,7 +71,9 @@ static uint64_t max_u64(uint64_t a, uint64_t b)
 
 static bool ranging_active(const pipe_ctx *p)
 {
-    return p->cfg->range == RANGE_ALWAYS || (p->cfg->range == RANGE_ON_MOTION && p->motion);
+    const pipeline_config *c = p->cfg;
+    return c->range == RANGE_ALWAYS || (c->range == RANGE_ON_MOTION && p->motion) ||
+           (c->range == RANGE_EXTERNAL && c->range_gate && c->range_gate(c->range_gate_ctx));
 }
 
 static int64_t latency(uint64_t edge_ns, uint64_t handled_ns, bool known)
@@ -174,7 +176,7 @@ static int run_irq(pipe_ctx *p, gpio_backend *b, volatile sig_atomic_t *stop)
     hcsr04_tracker rng;
     hcsr04_reading rd;
 
-    int level = b->read(b, p->pir_pin);
+    int level = cfg->no_pir ? 0 : b->read(b, p->pir_pin);
     if (level < 0)
         return -1;
     pir_init(&pir, cfg->debounce_ns, level);
@@ -199,7 +201,7 @@ static int run_irq(pipe_ctx *p, gpio_backend *b, volatile sig_atomic_t *stop)
 
         /* Wake for the earliest of: debounce deadline, echo timeout, next
          * trigger, end of run, max wait. */
-        int64_t timeout = IRQ_WAIT_MAX_NS;
+        int64_t timeout = cfg->max_wait_ns ? (int64_t)cfg->max_wait_ns : IRQ_WAIT_MAX_NS;
         uint64_t limit;
         if (pir_deadline(&pir, &limit))
             timeout = min_wait(timeout, limit, now);
@@ -220,7 +222,7 @@ static int run_irq(pipe_ctx *p, gpio_backend *b, volatile sig_atomic_t *stop)
         }
         uint64_t handled = now_ns(p);
 
-        if (r == 1 && e.pin == p->pir_pin) {
+        if (r == 1 && e.pin == p->pir_pin && !cfg->no_pir) {
             p->stats->pir_edges++;
             pir_event ev = pir_on_level(&pir, e.type == GPIO_EDGE_RISING, e.timestamp_ns,
                                         &edge_ns);
@@ -280,7 +282,7 @@ static int run_poll(pipe_ctx *p, gpio_backend *b, volatile sig_atomic_t *stop)
     uint64_t edge_ns;
     pir_state pir;
 
-    int level = b->read(b, p->pir_pin);
+    int level = cfg->no_pir ? 0 : b->read(b, p->pir_pin);
     if (level < 0)
         return -1;
     pir_init(&pir, cfg->debounce_ns, level);
@@ -292,15 +294,18 @@ static int run_poll(pipe_ctx *p, gpio_backend *b, volatile sig_atomic_t *stop)
             break;
         tick(p, now);
 
-        level = b->read(b, p->pir_pin);
-        if (level < 0) {
-            perror("gpio read");
-            return -1;
-        }
         uint64_t sampled = now_ns(p);
-        p->stats->samples++;
-        emit_motion(p, pir_on_level(&pir, level, sampled, &edge_ns), edge_ns, sampled, false);
-        emit_motion(p, pir_tick(&pir, sampled, &edge_ns), edge_ns, sampled, false);
+        if (!cfg->no_pir) {
+            level = b->read(b, p->pir_pin);
+            if (level < 0) {
+                perror("gpio read");
+                return -1;
+            }
+            sampled = now_ns(p);
+            p->stats->samples++;
+            emit_motion(p, pir_on_level(&pir, level, sampled, &edge_ns), edge_ns, sampled, false);
+            emit_motion(p, pir_tick(&pir, sampled, &edge_ns), edge_ns, sampled, false);
+        }
 
         if (ranging_active(p) && sampled >= p->next_trig) {
             uint64_t trig;

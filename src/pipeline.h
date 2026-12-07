@@ -16,7 +16,9 @@ typedef enum { PIPE_IRQ, PIPE_POLL } pipe_mode;
 /* When the HC-SR04 is triggered. RANGE_ON_MOTION is the integrated behaviour:
  * the PIR gates ranging, so the distance sensor only runs while something is
  * moving. */
-typedef enum { RANGE_OFF = 0, RANGE_ALWAYS, RANGE_ON_MOTION } range_policy;
+/* RANGE_EXTERNAL: range while cfg->range_gate(ctx) returns true (used by the
+ * HC-SR04 sensor process, whose gate is set by the supervisor). */
+typedef enum { RANGE_OFF = 0, RANGE_ALWAYS, RANGE_ON_MOTION, RANGE_EXTERNAL } range_policy;
 
 /* Optional observer, used by crop_guard --investigate (all fields NULL = no
  * hooks, and the pipeline behaves exactly as without them).
@@ -40,6 +42,12 @@ typedef struct {
     double       alert_cm;          /* threat if motion + echo closer than this; 0 = off */
     bool         print_events;      /* also print each stored event to stdout */
     pipeline_hooks hooks;           /* optional; zero-initialised = none */
+    /* Sensor processes (Mechanism E). All default to the single-process
+     * behaviour when zero. */
+    bool         no_pir;            /* never read or watch the PIR line */
+    bool       (*range_gate)(void *ctx); /* RANGE_EXTERNAL */
+    void        *range_gate_ctx;
+    uint64_t     max_wait_ns;       /* irq: longest blocking wait; 0 = 100 ms */
 } pipeline_config;
 
 typedef struct {
@@ -58,6 +66,8 @@ typedef struct {
 const char *pipeline_mode_name(pipe_mode mode);
 
 /* Runs until duration_ns elapses or *stop becomes nonzero (stop may be NULL).
+ * store may be NULL (events then go only to the hooks; stats.events still
+ * counts them).
  * The backend must be opened with edges for PIPE_IRQ. Returns 0, or -1 on a
  * GPIO error. Storage failures are counted in stats and do not stop the run. */
 int pipeline_run(const pipeline_config *cfg, gpio_backend *b, const mono_clock *clk,

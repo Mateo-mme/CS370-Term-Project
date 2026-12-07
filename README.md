@@ -39,12 +39,20 @@ make check-flags                # clean rebuild + all tests
 ./build/crop_features data/frames/<run>/frame_*.ppm  # feature CSV per frame (see docs/features.md)
 ./build/crop_guard --investigate          # sensors decide, camera + rule investigate (docs/integration.md)
 cat data/system.log                         # startup/heartbeat/investigation/fault/shutdown lines (docs/logging.md)
+tools/inject.sh pir                         # fault injection: kill the PIR process (docs/supervision.md)
+cat data/resources.csv                      # RSS/CPU per process every --resource-s (default 60)
+./build/crop_guard --arch=single            # one process, as before (the benchmark uses it)
 ./build/crop_feval --labels=labels.csv features.csv  # how well each feature separates labelled frames (docs/feval.md)
 ./build/crop_cam --record --duration-s=5 --mkdir --verify
 ./build/crop_guard --duration-s=60 --out=data/run.csv --quiet
 ./build/crop_guard --probe                  # hardware access check only
 ./build/crop_guard --help                   # all options
 ```
+
+By default (`--arch=multi`) each sensor runs in its own process (`crop_sensor`),
+supervised by `crop_guard`: if one exits or hangs, it is logged, the system
+continues with the other sensor (degraded mode), and the process is restarted
+with backoff. See `docs/supervision.md`.
 
 How the sensors work together (default `--range=motion`):
 

@@ -1,12 +1,14 @@
 /* crop_guard: PIR + HC-SR04 crop-threat monitor. */
 #include "csv_store.h"
 #include "gpio_backend.h"
+#include "guard_multi.h"
 #include "hcsr04.h"
 #include "investigate.h"
 #include "investigator.h"
 #include "mono_clock.h"
 #include "monitor.h"
 #include "pipeline.h"
+#include "procstat.h"
 #include "runlog.h"
 
 #include <errno.h>
@@ -24,6 +26,8 @@
 #define DEFAULT_INV_OUT "data/investigations.csv"
 #define DEFAULT_INV_LOG_DIR "data/investigations"
 #define DEFAULT_LOG "data/system.log"
+#define DEFAULT_RESOURCES "data/resources.csv"
+#define DEFAULT_PID_FILE "data/crop_guard.pids"
 
 static volatile sig_atomic_t stop_requested;
 
@@ -72,7 +76,18 @@ static void usage(const char *prog)
             "  --heartbeat-s=N     heartbeat interval, 1-3600 (default 3600)\n"
             "  --fault-echoes=N    HC-SR04 fault after N readings in a row without a\n"
             "                      valid echo (default 10)\n"
-            "  --pir-stuck-s=N     PIR fault if motion is held N s (default 600)\n",
+            "  --pir-stuck-s=N     PIR fault if motion is held N s (default 600)\n"
+            "processes and resources:\n"
+            "  --arch=multi|single multi (default): the PIR and the HC-SR04 run in their own\n"
+            "                      supervised processes (crop_sensor), restarted with backoff\n"
+            "                      if they exit or hang; single: one process (as before; the\n"
+            "                      latency benchmark uses it)\n"
+            "  --sensor-bin=PATH   sensor program (default: crop_sensor next to this program)\n"
+            "  --resource-s=N      record RSS and CPU of every process each N s, 1-3600\n"
+            "                      (default 60) to " DEFAULT_RESOURCES "\n"
+            "  --resources=PATH    resource CSV (default " DEFAULT_RESOURCES ")\n"
+            "  --pid-file=PATH     current pids, for tools/inject.sh (multi only; default\n"
+            "                      " DEFAULT_PID_FILE ")\n",
             prog);
 }
 
@@ -110,21 +125,22 @@ static uint64_t tv_diff_us(struct timeval a, struct timeval b)
     return (uint64_t)((a.tv_sec - b.tv_sec) * 1000000 + (a.tv_usec - b.tv_usec));
 }
 
-/* Default worker: crop_investigate in the same directory as this program. */
-static void default_worker(char *buf, size_t n)
+/* A helper program in the same directory as this one (crop_investigate,
+ * crop_sensor); just the name (PATH search) if that cannot be found out. */
+static void sibling_program(char *buf, size_t n, const char *name)
 {
     ssize_t len = readlink("/proc/self/exe", buf, n - 1);
     if (len <= 0) {
-        snprintf(buf, n, "crop_investigate");
+        snprintf(buf, n, "%s", name);
         return;
     }
     buf[len] = '\0';
     char *slash = strrchr(buf, '/');
     size_t dir = slash ? (size_t)(slash - buf) + 1 : 0;
-    if (dir + sizeof "crop_investigate" > n)
-        snprintf(buf, n, "crop_investigate");
+    if (dir + strlen(name) + 1 > n)
+        snprintf(buf, n, "%s", name);
     else
-        memcpy(buf + dir, "crop_investigate", sizeof "crop_investigate");
+        memcpy(buf + dir, name, strlen(name) + 1);
 }
 
 /* Creates the parent directory of path if it has one (one level only). */
@@ -151,6 +167,8 @@ typedef struct {
     monitor              *mon;
     inv_session          *inv;   /* NULL without --investigate */
     const pipeline_stats *stats; /* the running pipeline's counters */
+    resmon               *res;   /* NULL if the resource CSV could not be opened */
+    const mono_clock     *clk;
 } app_ctx;
 
 static void app_on_event(void *ctx, const event_record *r)
@@ -168,6 +186,15 @@ static void app_on_tick(void *ctx, uint64_t now_ns)
     mon_on_store_stats(a->mon, a->stats->events, a->stats->store_errors, now_ns);
     if (a->inv)
         inv_session_on_tick(a->inv, now_ns);
+    if (a->res) {
+        if (a->inv && inv_runner_busy(&a->inv->run))
+            resmon_track(a->res, "worker", a->inv->run.pid);
+        else
+            resmon_untrack(a->res, "worker");
+        struct timespec w;
+        a->clk->wall(a->clk->ctx, &w);
+        resmon_poll(a->res, now_ns, w, false);
+    }
 }
 
 static void on_inv_done(void *ctx, const inv_row *row, bool stored)
@@ -230,6 +257,9 @@ int main(int argc, char **argv)
     uint64_t min_cm = 20, confirm = 2, cooldown_s = 30, clip_s = 3;
     const char *inv_out = DEFAULT_INV_OUT, *worker = NULL;
     const char *log_path = DEFAULT_LOG;
+    const char *res_path = DEFAULT_RESOURCES, *pid_file = DEFAULT_PID_FILE, *sensor_bin = NULL;
+    bool multi = true;
+    uint64_t resource_s = 60;
     uint64_t heartbeat_s = 3600, fault_echoes = 10, pir_stuck_s = 600;
     pipeline_config cfg = {.mode = PIPE_IRQ, .range = RANGE_ON_MOTION, .print_events = true};
 
@@ -261,6 +291,16 @@ int main(int argc, char **argv)
             worker = argv[i] + 9;
         else if (strncmp(argv[i], "--log=", 6) == 0 && argv[i][6])
             log_path = argv[i] + 6;
+        else if (strcmp(argv[i], "--arch=multi") == 0)
+            multi = true;
+        else if (strcmp(argv[i], "--arch=single") == 0)
+            multi = false;
+        else if (strncmp(argv[i], "--sensor-bin=", 13) == 0 && argv[i][13])
+            sensor_bin = argv[i] + 13;
+        else if (strncmp(argv[i], "--resources=", 12) == 0 && argv[i][12])
+            res_path = argv[i] + 12;
+        else if (strncmp(argv[i], "--pid-file=", 11) == 0 && argv[i][11])
+            pid_file = argv[i] + 11;
         else if (parse_u64_opt(argv[i], "--poll-us", &poll_us, &bad) ||
                  parse_u64_opt(argv[i], "--debounce-ms", &debounce_ms, &bad) ||
                  parse_u64_opt(argv[i], "--duration-s", &duration_s, &bad) ||
@@ -273,7 +313,8 @@ int main(int argc, char **argv)
                  parse_u64_opt(argv[i], "--clip-s", &clip_s, &bad) ||
                  parse_u64_opt(argv[i], "--heartbeat-s", &heartbeat_s, &bad) ||
                  parse_u64_opt(argv[i], "--fault-echoes", &fault_echoes, &bad) ||
-                 parse_u64_opt(argv[i], "--pir-stuck-s", &pir_stuck_s, &bad)) {
+                 parse_u64_opt(argv[i], "--pir-stuck-s", &pir_stuck_s, &bad) ||
+                 parse_u64_opt(argv[i], "--resource-s", &resource_s, &bad)) {
             if (bad) {
                 fprintf(stderr, "invalid number in %s\n", argv[i]);
                 return 2;
@@ -300,6 +341,10 @@ int main(int argc, char **argv)
     if (heartbeat_s == 0 || heartbeat_s > 3600 || fault_echoes == 0 || fault_echoes > 1000 ||
         pir_stuck_s == 0 || pir_stuck_s > 86400) {
         fprintf(stderr, "need heartbeat-s 1-3600, fault-echoes 1-1000, pir-stuck-s 1-86400\n");
+        return 2;
+    }
+    if (resource_s == 0 || resource_s > 3600) {
+        fprintf(stderr, "--resource-s must be 1-3600\n");
         return 2;
     }
 
@@ -332,6 +377,9 @@ int main(int argc, char **argv)
     sigemptyset(&sa.sa_mask);
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
+    /* Writing to a sensor process that just died must fail with EPIPE (the
+     * supervisor then sees the exit), not kill crop_guard. */
+    signal(SIGPIPE, SIG_IGN);
 
     /* The system log comes first, so every later failure is recorded. */
     ensure_parent_dir(log_path);
@@ -358,8 +406,9 @@ int main(int argc, char **argv)
         return log_shutdown(&slog, &clk, "error", NULL, NULL);
     }
 
-    gpio_backend *b = gpio_libgpiod_open(chip, cfg.pir_pin, cfg.mode == PIPE_IRQ);
-    if (!b) {
+    /* multi: the sensor processes open their own lines. */
+    gpio_backend *b = multi ? NULL : gpio_libgpiod_open(chip, cfg.pir_pin, cfg.mode == PIPE_IRQ);
+    if (!multi && !b) {
         fprintf(stderr, "could not open GPIO lines on %s\n", chip);
         log_msg(&slog, &clk, "error", "error", "gpio", "could not open GPIO lines", 0);
         csv_store_close(&store);
@@ -375,14 +424,26 @@ int main(int argc, char **argv)
     mon_init(&mon, &mp, &slog, &clk, &restored, clk.now(clk.ctx));
 
     pipeline_stats stats = {0};
+    static resmon res;
+    ensure_parent_dir(res_path);
+    bool have_res = resmon_open(&res, res_path, resource_s * 1000000000ULL, clk.now(clk.ctx)) == 0;
+    if (!have_res) {
+        int e = errno;
+        perror(res_path);
+        log_msg(&slog, &clk, "warn", "error", "resources", res_path, e);
+    } else {
+        resmon_track(&res, "crop_guard", getpid());
+        mon.res = &res;
+    }
+
     static app_ctx app;
-    app = (app_ctx){.mon = &mon, .stats = &stats};
+    app = (app_ctx){.mon = &mon, .stats = &stats, .res = have_res ? &res : NULL, .clk = &clk};
 
     static inv_session ic; /* static: large, and lives for the whole run */
     char worker_buf[512];
     if (investigate) {
         if (!worker) {
-            default_worker(worker_buf, sizeof worker_buf);
+            sibling_program(worker_buf, sizeof worker_buf, "crop_investigate");
             worker = worker_buf;
         }
         inv_params ip;
@@ -416,8 +477,10 @@ int main(int argc, char **argv)
                     orc == INV_OPEN_OLD_FORMAT ? why : strerror(e));
             log_msg(&slog, &clk, "error", "error", "storage", why,
                     orc == INV_OPEN_OLD_FORMAT ? 0 : e);
-            b->close(b);
+            if (b)
+                b->close(b);
             csv_store_close(&store);
+            resmon_close(&res);
             return log_shutdown(&slog, &clk, "error", NULL, &mon);
         }
         app.inv = &ic;
@@ -429,17 +492,30 @@ int main(int argc, char **argv)
     cfg.hooks = (pipeline_hooks){.on_event = app_on_event, .on_tick = app_on_tick, .ctx = &app};
 
     static const char *const range_names[] = {"off", "always", "motion"};
-    fprintf(stderr, "crop_guard: mode=%s backend=%s range=%s alert_cm=%" PRIu64 " out=%s log=%s%s\n",
-            pipeline_mode_name(cfg.mode), b->name, range_names[cfg.range], alert_cm, out,
-            log_path, cfg.duration_ns ? "" : " (Ctrl-C to stop)");
+    char sensor_buf[512];
+    if (multi && !sensor_bin) {
+        sibling_program(sensor_buf, sizeof sensor_buf, "crop_sensor");
+        sensor_bin = sensor_buf;
+    }
+    const char *backend = multi ? "processes" : b->name;
+    fprintf(stderr,
+            "crop_guard: arch=%s mode=%s backend=%s range=%s alert_cm=%" PRIu64
+            " out=%s log=%s resources=%s%s\n",
+            multi ? "multi" : "single", pipeline_mode_name(cfg.mode), backend,
+            range_names[cfg.range], alert_cm, out, log_path, have_res ? res_path : "off",
+            cfg.duration_ns ? "" : " (Ctrl-C to stop)");
     {
         runlog_line ln;
         struct timespec w;
         clk.wall(clk.ctx, &w);
         runlog_begin(&ln, w, "info", "startup");
         runlog_i64(&ln, "pid", (int64_t)getpid());
+        runlog_str(&ln, "arch", multi ? "multi" : "single");
         runlog_str(&ln, "mode", pipeline_mode_name(cfg.mode));
-        runlog_str(&ln, "backend", b->name);
+        runlog_str(&ln, "backend", backend);
+        if (multi)
+            runlog_str(&ln, "sensor_bin", sensor_bin);
+        runlog_u64(&ln, "resource_s", resource_s);
         runlog_str(&ln, "range", range_names[cfg.range]);
         runlog_u64(&ln, "alert_cm", alert_cm);
         runlog_str(&ln, "investigate", investigate ? "yes" : "no");
@@ -460,7 +536,47 @@ int main(int argc, char **argv)
     struct rusage ru0, ru1;
     getrusage(RUSAGE_SELF, &ru0);
     uint64_t t0 = clk.now(clk.ctx);
-    int rc = pipeline_run(&cfg, b, &clk, &store, &stop_requested, &stats);
+    int rc;
+    if (multi) {
+        multi_config mc = {
+            .sensor_bin = sensor_bin,
+            .chip = chip,
+            .mode = cfg.mode,
+            .pir_pin = cfg.pir_pin,
+            .poll_us = poll_us,
+            .debounce_ms = debounce_ms,
+            .range_ms = range_ms,
+            .range = cfg.range,
+            .alert_cm = cfg.alert_cm,
+            .duration_ns = cfg.duration_ns,
+            .print_events = cfg.print_events,
+            .pid_file = pid_file,
+        };
+        sup_params_default(&mc.sup);
+        ensure_parent_dir(pid_file);
+        multi_deps md = {
+            .store = &store,
+            .clk = &clk,
+            .hooks = cfg.hooks,
+            .log = &slog,
+            .res = app.res,
+            .mon = &mon,
+            .inv = app.inv,
+        };
+        static multi_state ms;
+        rc = multi_run(&mc, &md, &stop_requested, &stats, &ms);
+        if (ms.bad_lines || ms.foreign_events) {
+            runlog_line ln;
+            struct timespec w;
+            clk.wall(clk.ctx, &w);
+            runlog_begin(&ln, w, "warn", "ipc_errors");
+            runlog_u64(&ln, "bad_lines", ms.bad_lines);
+            runlog_u64(&ln, "foreign_events", ms.foreign_events);
+            runlog_commit(&slog, &ln);
+        }
+    } else {
+        rc = pipeline_run(&cfg, b, &clk, &store, &stop_requested, &stats);
+    }
     uint64_t wall_us = (clk.now(clk.ctx) - t0) / 1000;
     getrusage(RUSAGE_SELF, &ru1);
     if (rc != 0)
@@ -482,8 +598,17 @@ int main(int argc, char **argv)
                 ic.run.stats.write_errors);
     }
     mon_on_store_stats(&mon, stats.events, stats.store_errors, clk.now(clk.ctx));
+    if (have_res) {
+        /* A last sample of this process, so short runs have a row too. */
+        resmon_untrack(&res, "worker");
+        struct timespec w;
+        clk.wall(clk.ctx, &w);
+        resmon_poll(&res, clk.now(clk.ctx), w, true);
+        resmon_close(&res);
+    }
 
-    b->close(b);
+    if (b)
+        b->close(b);
     csv_store_close(&store);
 
     fprintf(stderr,

@@ -223,8 +223,119 @@ static void test_format_row(void)
     CHECK(inv_split_prefix(shortline, f, 5) == 3 && strcmp(f[2], "b") == 0);
 }
 
+/* ---------- degraded modes (slice 3) ---------- */
+
+static void test_mode_distance_only(void)
+{
+    inv_policy s = fresh();
+    inv_trigger t;
+    inv_set_mode(&s, INV_DISTANCE_ONLY);
+    CHECK(strcmp(inv_mode_name(INV_DISTANCE_ONLY), "distance_only") == 0);
+    /* No PIR at all: confirmed in-band readings alone decide. */
+    CHECK(!feed(&s, dist(48, 1, 1 * S), &t));
+    CHECK(feed(&s, dist(47, 1, 2 * S), &t));
+    CHECK(t.mode == INV_DISTANCE_ONLY && t.readings == 2 && t.distance_cm == 47);
+    CHECK(t.t_motion_ns == 1 * S && t.t_trigger_ns == 2 * S); /* first in-band reading */
+    /* Busy, then cooldown, then the same object still there: one per presence. */
+    CHECK(!feed(&s, dist(47, 1, 3 * S), &t));
+    inv_on_done(&s, 10 * S);
+    CHECK(!feed(&s, dist(47, 1, 50 * S), &t)); /* cooldown over, same episode */
+    /* The object leaves (out of band), a new one arrives: new episode. */
+    CHECK(!feed(&s, dist(300, 1, 51 * S), &t));
+    CHECK(!feed(&s, dist(40, 1, 52 * S), &t));
+    CHECK(feed(&s, dist(41, 1, 53 * S), &t));
+    inv_on_done(&s, 60 * S);
+    /* Cooldown applies. Timeouts and too-close readings break the count. */
+    CHECK(!feed(&s, dist(-1, 0, 61 * S), &t));
+    CHECK(!feed(&s, dist(40, 1, 62 * S), &t));
+    CHECK(!feed(&s, dist(40, 1, 63 * S), &t)); /* 63 < 60 + 30 */
+    CHECK(!feed(&s, dist(10, 1, 95 * S), &t));
+    CHECK(!feed(&s, dist(40, 1, 96 * S), &t));
+    CHECK(feed(&s, dist(40, 1, 97 * S), &t));
+    /* Motion events are ignored in this mode. */
+    inv_on_done(&s, 100 * S);
+    inv_policy u = fresh();
+    inv_set_mode(&u, INV_DISTANCE_ONLY);
+    CHECK(!feed(&u, motion(true, 1 * S), &t));
+    CHECK(!feed(&u, motion(false, 2 * S), &t));
+}
+
+static void test_mode_motion_only(void)
+{
+    inv_policy s = fresh();
+    inv_trigger t;
+    inv_set_mode(&s, INV_MOTION_ONLY);
+    /* Each motion_start may start one; no distance. */
+    CHECK(feed(&s, motion(true, 5 * S), &t));
+    CHECK(t.mode == INV_MOTION_ONLY && t.readings == 0 && t.distance_cm < 0);
+    CHECK(t.t_motion_ns == 5 * S && t.t_trigger_ns == 5 * S);
+    CHECK(!feed(&s, dist(40, 1, 6 * S), &t)); /* readings ignored */
+    CHECK(!feed(&s, motion(false, 7 * S), &t));
+    CHECK(!feed(&s, motion(true, 8 * S), &t)); /* busy */
+    inv_on_done(&s, 10 * S);
+    CHECK(!feed(&s, motion(true, 20 * S), &t)); /* cooldown: 20 < 40 */
+    CHECK(feed(&s, motion(true, 40 * S), &t));
+}
+
+static void test_mode_switch(void)
+{
+    inv_policy s = fresh();
+    inv_trigger t;
+    CHECK(s.mode == INV_BOTH && strcmp(inv_mode_name(INV_BOTH), "both") == 0);
+    /* Half-way through normal evidence, the PIR process dies: distance-only
+     * starts from fresh evidence. */
+    CHECK(!feed(&s, motion(true, 1 * S), &t));
+    CHECK(!feed(&s, dist(40, 1, 2 * S), &t));
+    inv_set_mode(&s, INV_DISTANCE_ONLY);
+    CHECK(!feed(&s, dist(40, 1, 3 * S), &t));
+    CHECK(feed(&s, dist(40, 1, 4 * S), &t) && t.readings == 2);
+    /* Busy survives the switch back: no second worker. */
+    inv_set_mode(&s, INV_BOTH);
+    CHECK(!feed(&s, motion(true, 5 * S), &t));
+    CHECK(!feed(&s, dist(40, 1, 6 * S), &t));
+    CHECK(!feed(&s, dist(40, 1, 7 * S), &t));
+    inv_on_done(&s, 8 * S);
+    CHECK(!feed(&s, motion(false, 9 * S), &t));
+    /* Back to normal: after the cooldown, motion is needed again. */
+    CHECK(!feed(&s, dist(40, 1, 50 * S), &t));
+    CHECK(!feed(&s, dist(40, 1, 51 * S), &t));
+    CHECK(!feed(&s, motion(true, 52 * S), &t));
+    CHECK(!feed(&s, dist(40, 1, 53 * S), &t));
+    CHECK(feed(&s, dist(40, 1, 54 * S), &t) && t.mode == INV_BOTH);
+    /* After a switch, motion is unknown until the next motion_start (the PIR
+     * process was restarted; its earlier state is gone). */
+    inv_on_done(&s, 55 * S);
+    CHECK(!feed(&s, motion(true, 90 * S), &t));
+    inv_set_mode(&s, INV_MOTION_ONLY);
+    inv_set_mode(&s, INV_BOTH);
+    CHECK(!feed(&s, dist(40, 1, 91 * S), &t));
+    CHECK(!feed(&s, dist(40, 1, 92 * S), &t));
+    CHECK(!feed(&s, dist(40, 1, 93 * S), &t));
+    /* None: never. */
+    inv_set_mode(&s, INV_NONE);
+    CHECK(strcmp(inv_mode_name(INV_NONE), "none") == 0);
+    CHECK(!feed(&s, motion(true, 100 * S), &t));
+    CHECK(!feed(&s, dist(40, 1, 101 * S), &t));
+    CHECK(!feed(&s, dist(40, 1, 102 * S), &t));
+}
+
+static void test_format_row_no_distance(void)
+{
+    inv_row r = {.event_id = 3, .inv_id = "inv_m", .status = "ok", .worker_exit = 0,
+                 .spawn_latency_ms = 1,
+                 .trig = {.t_motion_ns = 5, .t_trigger_ns = 5, .distance_cm = -1, .readings = 0,
+                          .mode = INV_MOTION_ONLY}};
+    char buf[4096];
+    CHECK(inv_format_row(buf, sizeof buf, &r) > 0);
+    CHECK(strncmp(buf, "3,inv_m,5,5,1970-01-01T00:00:00.000000Z,,0,", 43) == 0);
+}
+
 int main(void)
 {
+    test_mode_distance_only();
+    test_mode_motion_only();
+    test_mode_switch();
+    test_format_row_no_distance();
     test_needs_both_sensors();
     test_count_resets();
     test_busy_episode_cooldown();

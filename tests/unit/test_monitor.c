@@ -168,7 +168,7 @@ static void test_camera_and_investigation_line(void)
     inv_row r = row(12, "ok", "bird");
     mon_on_investigation(&f.m, &r, true);
     char *s = contents(&f);
-    CHECK(s && count(s, "level=info event=investigation event_id=12 inv_id=inv_x pir=1 "
+    CHECK(s && count(s, "level=info event=investigation event_id=12 inv_id=inv_x trigger=both pir=1 "
                         "distance_cm=18.29 classification=bird video=\"data/video/cam 1.h264\" "
                         "status=ok total_ms=8602 stored=yes\n") == 1);
     free(s);

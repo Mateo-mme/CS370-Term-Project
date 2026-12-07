@@ -20,6 +20,7 @@
 #include "event.h"
 #include "investigate.h"
 #include "mono_clock.h"
+#include "procstat.h"
 #include "runlog.h"
 
 #include <stdbool.h>
@@ -71,6 +72,7 @@ typedef struct {
     mon_fault         f[MON_NFAULTS];
     uint64_t          store_errors_seen, events_seen; /* sensor-CSV store watcher */
     bool              storage_results; /* the storage fault came from the results CSV */
+    const resmon     *res;             /* optional: per-process RSS/CPU in heartbeats */
 } monitor;
 
 /* restored may be NULL (start from zero). now_ns: pipeline clock. */

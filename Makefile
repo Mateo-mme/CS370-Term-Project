@@ -14,7 +14,8 @@ BUILD := build
 # backend except through a gpio_backend passed in. Software-only tests link only these.
 LOGIC_SRCS := src/hcsr04.c src/pir.c src/csv.c src/metrics.c src/csv_store.c \
               src/mono_clock.c src/pipeline.c src/latency_match.c \
-              src/investigate.c src/classify.c src/runlog.c src/monitor.c
+              src/investigate.c src/classify.c src/runlog.c src/monitor.c \
+              src/ipc.c src/procstat.c src/sensor.c
 # Scripted GPIO backend for mocked-hardware tests.
 MOCK_SRCS  := src/gpio_mock.c
 # Real-hardware backend (needs libgpiod-dev).
@@ -34,7 +35,8 @@ FEVAL_SRCS := src/feval.c
 # Integration (slice 1): crop_guard --investigate supervises crop_investigate,
 # which records (camera_run), extracts frames (frames_run), computes Sauvola
 # features (imgfeat) and applies the provisional rule (classify).
-INV_RUN_OBJS := $(BUILD)/investigator.o $(BUILD)/proc.o
+INV_RUN_OBJS := $(BUILD)/investigator.o $(BUILD)/proc.o $(BUILD)/supervisor.o \
+                $(BUILD)/guard_multi.o
 WORKER_OBJS  := $(BUILD)/investigate_main.o $(CAM_SRCS:src/%.c=$(BUILD)/%.o) \
                 $(FRAMES_SRCS:src/%.c=$(BUILD)/%.o) $(BUILD)/imgfeat.o $(BUILD)/classify.o \
                 $(BUILD)/mono_clock.o
@@ -53,7 +55,7 @@ MOCK_TESTS := $(patsubst tests/mock/%.c,$(BUILD)/tests/mock/%,$(wildcard tests/m
 .PHONY: all tools test test-unit test-mock check-flags bench transcripts clean
 
 all: $(BUILD)/crop_guard $(BUILD)/crop_cam $(BUILD)/crop_frames $(BUILD)/crop_features $(BUILD)/crop_feval \
-     $(BUILD)/crop_investigate tools
+     $(BUILD)/crop_investigate $(BUILD)/crop_sensor tools
 
 # Latency benchmark tools (Phase 5); see tools/bench.sh.
 tools: $(BUILD)/tools/stimulus $(BUILD)/tools/analyze
@@ -80,6 +82,10 @@ $(BUILD)/crop_frames: $(BUILD)/frames_main.o $(FRAMES_OBJS)
 
 $(BUILD)/crop_features: $(BUILD)/imgfeat_main.o $(BUILD)/imgfeat.o
 	$(CC) $(ALL_CFLAGS) -o $@ $^ -lm
+
+# Sensor process (slice 3, Mechanism E), started and supervised by crop_guard.
+$(BUILD)/crop_sensor: $(BUILD)/sensor_main.o $(LOGIC_OBJS) $(HW_OBJS)
+	$(CC) $(ALL_CFLAGS) -o $@ $^ $(LDLIBS_HW)
 
 $(BUILD)/crop_feval: $(BUILD)/feval_main.o $(BUILD)/feval.o
 	$(CC) $(ALL_CFLAGS) -o $@ $^ -lm
@@ -153,6 +159,17 @@ $(BUILD)/tests/mock/test_investigation: tests/mock/test_investigation.c $(LOGIC_
 # with the same fake worker.
 $(BUILD)/tests/mock/test_logging: tests/mock/test_logging.c $(LOGIC_OBJS) \
 		$(MOCK_OBJS) $(INV_RUN_OBJS) $(BUILD)/tests/mock/fakes/fake_investigate $(TEST_HDRS)
+	@mkdir -p $(dir $@)
+	$(CC) $(CPPFLAGS) $(ALL_CFLAGS) -o $@ $< $(LOGIC_OBJS) $(MOCK_OBJS) $(INV_RUN_OBJS)
+
+# Supervision (slice 3): the real supervisor and multi-process loop, with a
+# fake sensor process (tests/mock/fakes/fake_sensor.c) instead of crop_sensor.
+$(BUILD)/tests/mock/fakes/fake_sensor: tests/mock/fakes/fake_sensor.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CPPFLAGS) $(ALL_CFLAGS) -o $@ $<
+
+$(BUILD)/tests/mock/test_supervise: tests/mock/test_supervise.c $(LOGIC_OBJS) \
+		$(MOCK_OBJS) $(INV_RUN_OBJS) $(BUILD)/tests/mock/fakes/fake_sensor $(TEST_HDRS)
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(ALL_CFLAGS) -o $@ $< $(LOGIC_OBJS) $(MOCK_OBJS) $(INV_RUN_OBJS)
 

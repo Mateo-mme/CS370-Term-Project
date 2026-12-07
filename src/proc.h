@@ -19,6 +19,12 @@
  * Returns 0 with *pid set, or -1 with *exec_err set and *pid = -1. */
 int proc_spawn(char *const argv[], int out_fd, pid_t *pid, int *exec_err);
 
+/* Like proc_spawn, but the child's stdin and stdout are pipes to the parent
+ * (*to_child: write end, *from_child: read end; both close-on-exec) and its
+ * stderr is the parent's. Used for the sensor processes. */
+int proc_spawn_piped(char *const argv[], pid_t *pid, int *to_child, int *from_child,
+                     int *exec_err);
+
 typedef struct {
     bool exited;      int exit_code;  /* WIFEXITED / WEXITSTATUS */
     bool signaled;    int term_sig;   /* WIFSIGNALED / WTERMSIG */

@@ -215,7 +215,7 @@ static void test_event_ids_continue(void)
     char *s = read_file(logp);
     CHECK(s && count(s, "level=info event=investigation event_id=1 ") == 1);
     CHECK(s && count(s, "level=info event=investigation event_id=2 ") == 1);
-    CHECK(s && count(s, " pir=1 distance_cm=61.74 classification=bird "
+    CHECK(s && count(s, " trigger=both pir=1 distance_cm=61.74 classification=bird "
                         "video=data/video/fake.h264 status=ok ") == 2);
     free(s);
     free(o1.sensor_csv);

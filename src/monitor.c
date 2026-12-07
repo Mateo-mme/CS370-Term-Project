@@ -262,6 +262,22 @@ void mon_on_tick(monitor *m, uint64_t now)
     };
     mon_put_counts(&ln, &d, "new_");
     mon_put_counts(&ln, &m->total, "total_");
+    if (m->res) {
+        char key[48];
+        for (size_t i = 0; i < m->res->n; i++) {
+            const ps_proc *p = &m->res->p[i];
+            if (p->sampled) {
+                snprintf(key, sizeof key, "rss_kb_%s", p->name);
+                runlog_u64(&ln, key, p->rss_kb);
+                snprintf(key, sizeof key, "cpu_pct_%s", p->name);
+                runlog_dbl(&ln, key, p->cpu_pct, 2);
+            }
+            snprintf(key, sizeof key, "peak_rss_kb_%s", p->name);
+            runlog_u64(&ln, key, p->peak_rss_kb);
+            snprintf(key, sizeof key, "peak_cpu_pct_%s", p->name);
+            runlog_dbl(&ln, key, p->peak_cpu_pct, 2);
+        }
+    }
     runlog_commit(m->log, &ln);
     m->at_last_hb = m->total;
 }
@@ -291,8 +307,12 @@ void mon_on_investigation(monitor *m, const inv_row *row, bool stored)
     begin(m, &ln, ok ? "info" : "warn", "investigation");
     runlog_u64(&ln, "event_id", row->event_id);
     runlog_str(&ln, "inv_id", row->inv_id);
-    runlog_u64(&ln, "pir", 1); /* an investigation only starts during motion */
-    runlog_dbl(&ln, "distance_cm", row->trig.distance_cm, 2);
+    runlog_str(&ln, "trigger", inv_mode_name(row->trig.mode));
+    runlog_u64(&ln, "pir", row->trig.mode == INV_DISTANCE_ONLY ? 0 : 1);
+    if (row->trig.distance_cm >= 0)
+        runlog_dbl(&ln, "distance_cm", row->trig.distance_cm, 2);
+    else
+        runlog_str(&ln, "distance_cm", "none");
     runlog_str(&ln, "classification", row->w.verdict[0] ? row->w.verdict : "none");
     runlog_str(&ln, "video", row->w.video[0] ? row->w.video : "none");
     runlog_str(&ln, "status", status);

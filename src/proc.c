@@ -24,7 +24,9 @@ static void close_keep_errno(int fd)
     errno = e;
 }
 
-int proc_spawn(char *const argv[], int out_fd, pid_t *pid, int *exec_err)
+/* in_fd/out_fd < 0: /dev/null. err_fd < 0: same as stdout. */
+static int spawn_io(char *const argv[], int in_fd, int out_fd, int err_fd, pid_t *pid,
+                    int *exec_err)
 {
     *pid = -1;
     *exec_err = 0;
@@ -66,10 +68,12 @@ int proc_spawn(char *const argv[], int out_fd, pid_t *pid, int *exec_err)
     if (child == 0) {
         /* Child: only async-signal-safe calls until exec. dup2 clears
          * FD_CLOEXEC on the new descriptors 0, 1 and 2. */
+        int in = in_fd >= 0 ? in_fd : devnull;
         int out = out_fd >= 0 ? out_fd : devnull;
+        int err = err_fd >= 0 ? err_fd : out;
         setpgid(0, 0);
-        if (dup2(devnull, STDIN_FILENO) < 0 || dup2(out, STDOUT_FILENO) < 0 ||
-            dup2(out, STDERR_FILENO) < 0) {
+        if (dup2(in, STDIN_FILENO) < 0 || dup2(out, STDOUT_FILENO) < 0 ||
+            (err != STDERR_FILENO && dup2(err, STDERR_FILENO) < 0)) {
             int e = errno;
             ssize_t w = write(ep[1], &e, sizeof e);
             (void)w;
@@ -241,5 +245,49 @@ int proc_capture(char *const argv[], char *buf, size_t cap, uint64_t timeout_ns,
         *exec_err = errno;
         return -1;
     }
+    return 0;
+}
+
+int proc_spawn(char *const argv[], int out_fd, pid_t *pid, int *exec_err)
+{
+    return spawn_io(argv, -1, out_fd, -1, pid, exec_err);
+}
+
+int proc_spawn_piped(char *const argv[], pid_t *pid, int *to_child, int *from_child,
+                     int *exec_err)
+{
+    *to_child = *from_child = -1;
+    int in[2], out[2];
+    if (pipe(in) != 0) {
+        *pid = -1;
+        *exec_err = errno;
+        return -1;
+    }
+    if (pipe(out) != 0) {
+        *pid = -1;
+        *exec_err = errno;
+        close(in[0]);
+        close(in[1]);
+        return -1;
+    }
+    /* All four ends close on exec; dup2 in the child clears the flag on 0/1. */
+    for (int i = 0; i < 2; i++) {
+        if (set_cloexec(in[i]) != 0 || set_cloexec(out[i]) != 0) {
+            *pid = -1;
+            *exec_err = errno;
+            close(in[0]), close(in[1]), close(out[0]), close(out[1]);
+            return -1;
+        }
+    }
+    int rc = spawn_io(argv, in[0], out[1], STDERR_FILENO, pid, exec_err);
+    close(in[0]);
+    close(out[1]);
+    if (rc != 0) {
+        close(in[1]);
+        close(out[0]);
+        return -1;
+    }
+    *to_child = in[1];
+    *from_child = out[0];
     return 0;
 }

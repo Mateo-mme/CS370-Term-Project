@@ -238,3 +238,29 @@ Pass if there are two `investigation ... status=spawn_error` lines and one `sens
 
 **HW-LOG-5: hourly heartbeat.** Default options, idle, for more than 1 h.
 Pass if there is one heartbeat about 3600 s after `startup`.
+
+## Supervision and fault recovery (slice 3)
+
+See `docs/supervision.md`. These tests use the default `--arch=multi`. Use fresh `--log=`, `--out=`, `--inv-out=` and `--resources=` files per test. Run `tools/inject.sh` from a second terminal while crop_guard runs.
+
+**HW-SUP-1: sensor process killed.** `./build/crop_guard --range=always --duration-s=60 --heartbeat-s=20 --resource-s=10 --out=<ev> --log=<log> --resources=<res>`; at about 20 s run `tools/inject.sh pir`, and at about 40 s `tools/inject.sh hcsr04`.
+Pass if, for each kill, `<log>` shows `process_exit ... reason=signal:9` → `degraded mode=distance_only` (pir) or `mode=motion_only` (hcsr04) → `process_up ... restarts=1` → `restored mode=both`, all within about 2 s. Distance rows must continue in `<ev>` during the PIR outage, and `<res>` must show the new pid after each restart.
+
+**HW-SUP-2: HC-SR04 unplugged.** `./build/crop_guard --investigate --min-cm=15 --alert-cm=24 --range=always --fault-echoes=10 --duration-s=120 ...`. After about 20 s, unplug the HC-SR04 ECHO wire (at the divider). Wave at the PIR, wait out the cooldown, then reconnect the wire.
+Pass if the log shows `sensor_fault sensor=hcsr04` → `degraded mode=motion_only pir=up hcsr04=fault`, then an `investigation ... trigger=motion_only distance_cm=none` for the wave, then `sensor_recovered sensor=hcsr04` → `restored mode=both`. No `process_exit` should appear: the process stays up.
+
+**HW-SUP-3: soak with injected faults (≥ 1 h).** `./build/crop_guard --investigate --min-cm=15 --alert-cm=24 --heartbeat-s=600 --resource-s=60 --out=<ev> --inv-out=<inv> --log=<log> --resources=<res>`, print in place.
+- At about 10 min: `tools/inject.sh pir`.
+- At about 25 min: `tools/inject.sh hcsr04`.
+- At about 40 min: unplug the ECHO wire for about 2 min (wave once while it is unplugged).
+- Trigger one investigation before the first fault and one after the last recovery. Stop with Ctrl-C after at least 60 min.
+
+Pass if:
+- every fault shows detection → degraded → restart or recovery → restored;
+- both investigations are `ok`;
+- `shutdown reason=signal` is logged;
+- `<res>` RSS does not grow over the hour (record first, last and max per process);
+- CPU per process is recorded.
+
+**HW-SUP-4: single-process path unchanged.** `COUNT=200 IDLE_S=5 CONFIGS="irq poll:1000" tools/bench.sh` (needs the GPIO5→GPIO6 jumper; `bench.sh` now passes `--arch=single`).
+Pass if the latency and CPU are in line with the earlier benchmark results in this file.

@@ -26,11 +26,24 @@ typedef struct {
 
 void inv_params_default(inv_params *p);
 
+/* Which sensors the decision may use (slice 3, degraded operation). */
+typedef enum {
+    INV_BOTH = 0,      /* normal: PIR motion AND confirmed distance */
+    INV_DISTANCE_ONLY, /* PIR unavailable: confirmed in-band distance alone */
+    INV_MOTION_ONLY,   /* HC-SR04 unavailable: PIR motion_start alone */
+    INV_NONE,          /* neither sensor: never investigate */
+} inv_mode;
+
+const char *inv_mode_name(inv_mode m);
+
 typedef struct {
-    uint64_t t_motion_ns;  /* motion_start edge of this episode */
-    uint64_t t_trigger_ns; /* edge time of the confirming echo */
-    double   distance_cm;  /* the confirming reading */
-    unsigned readings;     /* consecutive in-band readings counted */
+    uint64_t t_motion_ns;  /* motion_start edge of this episode (distance-only:
+                              the first in-band reading) */
+    uint64_t t_trigger_ns; /* edge time of the confirming echo (motion-only:
+                              the motion_start edge) */
+    double   distance_cm;  /* the confirming reading; negative = none (motion-only) */
+    unsigned readings;     /* consecutive in-band readings counted (0 = none) */
+    inv_mode mode;         /* the rule that decided */
 } inv_trigger;
 
 typedef struct {
@@ -42,6 +55,7 @@ typedef struct {
     unsigned   count;
     uint64_t   motion_ns;
     uint64_t   last_done_ns;
+    inv_mode   mode;
 } inv_policy;
 
 void inv_policy_init(inv_policy *s, const inv_params *p);
@@ -50,6 +64,10 @@ void inv_policy_init(inv_policy *s, const inv_params *p);
 bool inv_on_event(inv_policy *s, const event_record *r, inv_trigger *out);
 /* The investigation ended (successfully or not) at now_ns (pipeline clock). */
 void inv_on_done(inv_policy *s, uint64_t now_ns);
+/* Switches the rule (normal or degraded). Resets the reading count and the
+ * episode, so a new rule starts from fresh evidence; busy and the cooldown
+ * are kept. */
+void inv_set_mode(inv_policy *s, inv_mode m);
 
 /* ---------- worker result ---------- */
 

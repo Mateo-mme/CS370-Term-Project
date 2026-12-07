@@ -2,7 +2,7 @@
 # Interrupt vs. polling benchmark on real hardware.
 #
 # Needs a jumper from GPIO5 (physical pin 29) to GPIO6 (physical pin 31).
-# For each configuration it runs the real pipeline (crop_guard --pir-pin=6
+# For each configuration it runs the real pipeline (crop_guard --arch=single --pir-pin=6
 # --range=off) twice:
 #   idle: no stimulus, IDLE_S seconds    -> CPU utilization at rest
 #   load: tools/stimulus toggles GPIO5 COUNT times at random 20-50 ms spacing
@@ -75,7 +75,7 @@ for cfg in $CONFIGS; do
         label=poll_${poll_us}us
         mode=(--mode=poll "--poll-us=$poll_us")
     fi
-    common=(--pir-pin=6 --range=off --quiet)
+    common=(--arch=single --pir-pin=6 --range=off --quiet)
     echo "== $label: idle ${IDLE_S}s" >&2
     rm -f "$RAW/idle_$label.csv"
     "$BIN" "${mode[@]}" "${common[@]}" --duration-s="$IDLE_S" --out="$RAW/idle_$label.csv" \
