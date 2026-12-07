@@ -7,6 +7,7 @@ The core is C17 and uses libgpiod v2.
 | Document | Content |
 |---|---|
 | `docs/milestone1.md` | Milestone 1 requirements → where each is met, with evidence; known gaps |
+| `docs/camera.md` | Standalone camera capture (`crop_cam`): rpicam-vid child process, duration control, error codes |
 | `docs/wiring.md` | Pins (BCM and physical), the ECHO voltage divider, the input pull-down |
 | `results/README.md` | Interrupt vs. polling results and interpretation |
 | `tests/hw/README.md`, `tests/hw/RESULTS.md` | Physical test procedures and the dated log of every hardware run |
@@ -16,7 +17,7 @@ The core is C17 and uses libgpiod v2.
 
 ```sh
 sudo apt install libgpiod-dev   # one-time
-make                            # builds build/crop_guard (-Wall -Wextra -Werror)
+make                            # builds build/crop_guard and build/crop_cam (-Wall -Wextra -Werror)
 make check-flags                # clean rebuild + all tests
 ```
 
@@ -28,6 +29,8 @@ make check-flags                # clean rebuild + all tests
 ./build/crop_guard --alert-cm=150 --range-ms=200
 ./build/crop_guard --range=always           # range continuously (testing/benchmarks)
 ./build/crop_guard --range=off              # PIR only
+./build/crop_cam --check                    # camera (standalone, see docs/camera.md)
+./build/crop_cam --record --duration-s=5 --mkdir --verify
 ./build/crop_guard --duration-s=60 --out=data/run.csv --quiet
 ./build/crop_guard --probe                  # hardware access check only
 ./build/crop_guard --help                   # all options

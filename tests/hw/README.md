@@ -9,8 +9,8 @@ are **manual** and are **not** run by `make test`. Record every run in
 | Category      | Location      | Hardware                      | How it runs        |
 |---------------|---------------|-------------------------------|--------------------|
 | Software-only | `tests/unit/` | none; does not link any GPIO backend | `make test-unit` |
-| Mocked HW     | `tests/mock/` | none; scripted `gpio_mock` with a virtual clock | `make test-mock` |
-| Physical HW   | `tests/hw/`   | Pi 3B + PIR + HC-SR04         | by hand, this file |
+| Mocked HW     | `tests/mock/` | none; scripted `gpio_mock` with a virtual clock, and `fake_rpicam` in place of the camera | `make test-mock` |
+| Physical HW   | `tests/hw/`   | Pi 3B + PIR + HC-SR04 (+ OV5647 for HW-CAM) | by hand, this file |
 
 `make test-unit` and `make test-mock` pass without hardware. They do not show
 that the sensors work; only the checks below do.
@@ -79,3 +79,37 @@ Pass if: every configuration has `missed=0` and `spurious=0`, and
 
 **HW-RNG-3: ECHO voltage.** Measure GPIO24 while ECHO is high (see `docs/wiring.md`).
 Pass if: it reads ≤ 3.3 V.
+
+## Camera (Phase 7, standalone)
+
+Needs the OV5647 on the CSI connector. Power the Pi off before touching the ribbon cable.
+Recordings go to `data/video/`. Details: `docs/camera.md`.
+
+**HW-CAM-0: OS detection.** `rpicam-hello --list-cameras`
+Pass if: it lists `0 : ov5647 [2592x1944 ...]`.
+
+**HW-CAM-1: check.** `./build/crop_cam --check`
+Pass if: it prints `camera available: 0 : ov5647 ...` and exits with 0.
+
+**HW-CAM-2: one recording.** `./build/crop_cam --record --duration-s=5 --mkdir --verify`
+Pass if: it saves `data/video/cam_*.h264` with about 150 frames (30 fps × 5 s) and leaves no `.part`
+file. Also play the file (`ffplay` or VLC) and confirm the picture.
+
+**HW-CAM-3: repeated recordings.** `./build/crop_cam --record --duration-s=5 --repeat=10 --verify`,
+then `pgrep rpicam-vid`.
+Pass if: there are 10 distinct files, each with about 150 frames, it reports `10 recording(s) ok, 0 failed`,
+and no rpicam-vid process is left.
+
+**HW-CAM-4: Ctrl-C.** Start `--record --duration-s=20` and press Ctrl-C after about 5 s.
+Pass if: it exits 13 (interrupted), no rpicam-vid process is left, and the `.part` file decodes
+with `ffprobe` (about 5 s of frames).
+
+**HW-CAM-5: fault reporting.** Each of these must print its specific reason and exit non-zero:
+
+| Fault | Command | Expected exit |
+|---|---|---|
+| Camera index absent | `--check --camera=1` | 3 |
+| Query utility missing | `--check --probe-bin=/nonexistent/rpicam-hello` | 2 |
+| Recorder missing | `--record --vid-bin=/nonexistent/rpicam-vid --duration-s=1` | 2 |
+| Directory missing | `--record --dir=/nonexistent/video --duration-s=1` | 5 |
+| Directory read-only | `--record --dir=<a chmod 555 dir> --duration-s=1` | 6 |

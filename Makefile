@@ -18,10 +18,14 @@ LOGIC_SRCS := src/hcsr04.c src/pir.c src/csv.c src/metrics.c src/csv_store.c \
 MOCK_SRCS  := src/gpio_mock.c
 # Real-hardware backend (needs libgpiod-dev).
 HW_SRCS    := src/gpio_libgpiod.c
+# Standalone camera capture (Phase 7): runs rpicam-* as child processes.
+# Independent of GPIO and libgpiod; reuses only mono_clock.
+CAM_SRCS   := src/camera.c src/proc.c src/camera_run.c
 
 LOGIC_OBJS := $(LOGIC_SRCS:src/%.c=$(BUILD)/%.o)
 MOCK_OBJS  := $(MOCK_SRCS:src/%.c=$(BUILD)/%.o)
 HW_OBJS    := $(HW_SRCS:src/%.c=$(BUILD)/%.o)
+CAM_OBJS   := $(CAM_SRCS:src/%.c=$(BUILD)/%.o) $(BUILD)/mono_clock.o
 TEST_HDRS  := $(wildcard src/*.h) $(wildcard tests/*.h tests/mock/*.h)
 
 UNIT_TESTS := $(patsubst tests/unit/%.c,$(BUILD)/tests/unit/%,$(wildcard tests/unit/*.c))
@@ -29,7 +33,7 @@ MOCK_TESTS := $(patsubst tests/mock/%.c,$(BUILD)/tests/mock/%,$(wildcard tests/m
 
 .PHONY: all tools test test-unit test-mock check-flags bench transcripts clean
 
-all: $(BUILD)/crop_guard tools
+all: $(BUILD)/crop_guard $(BUILD)/crop_cam tools
 
 # Latency benchmark tools (Phase 5); see tools/bench.sh.
 tools: $(BUILD)/tools/stimulus $(BUILD)/tools/analyze
@@ -45,6 +49,9 @@ $(BUILD)/tools/analyze: tools/analyze.c $(LOGIC_OBJS) $(wildcard src/*.h)
 $(BUILD)/crop_guard: $(BUILD)/main.o $(LOGIC_OBJS) $(MOCK_OBJS) $(HW_OBJS)
 	$(CC) $(ALL_CFLAGS) -o $@ $^ $(LDLIBS_HW)
 
+$(BUILD)/crop_cam: $(BUILD)/cam_main.o $(CAM_OBJS)
+	$(CC) $(ALL_CFLAGS) -o $@ $^
+
 $(BUILD)/%.o: src/%.c $(wildcard src/*.h) | $(BUILD)
 	$(CC) $(CPPFLAGS) $(ALL_CFLAGS) -c -o $@ $<
 
@@ -57,6 +64,22 @@ $(BUILD)/tests/unit/%: tests/unit/%.c $(LOGIC_OBJS) $(TEST_HDRS)
 $(BUILD)/tests/mock/%: tests/mock/%.c $(LOGIC_OBJS) $(MOCK_OBJS) $(TEST_HDRS)
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(ALL_CFLAGS) -o $@ $< $(LOGIC_OBJS) $(MOCK_OBJS)
+
+# Camera tests (Phase 7) link the camera objects; these explicit rules take
+# precedence over the pattern rules above. test_camera_proc runs a fake
+# rpicam utility (tests/mock/fakes/fake_rpicam.c) instead of the camera.
+$(BUILD)/tests/unit/test_camera: tests/unit/test_camera.c $(BUILD)/camera.o $(TEST_HDRS)
+	@mkdir -p $(dir $@)
+	$(CC) $(CPPFLAGS) $(ALL_CFLAGS) -o $@ $< $(BUILD)/camera.o
+
+$(BUILD)/tests/mock/fakes/fake_rpicam: tests/mock/fakes/fake_rpicam.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CPPFLAGS) $(ALL_CFLAGS) -o $@ $<
+
+$(BUILD)/tests/mock/test_camera_proc: tests/mock/test_camera_proc.c $(CAM_OBJS) \
+		$(BUILD)/tests/mock/fakes/fake_rpicam $(TEST_HDRS)
+	@mkdir -p $(dir $@)
+	$(CC) $(CPPFLAGS) $(ALL_CFLAGS) -o $@ $< $(CAM_OBJS)
 
 test: test-unit test-mock
 

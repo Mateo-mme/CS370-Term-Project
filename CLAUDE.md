@@ -16,6 +16,7 @@ CS370 Term Project (Crop-Guardians): a PIR + HC-SR04 crop-threat monitor on a Ra
 - Interrupt vs. polling benchmark: `make bench` (needs the GPIO5→GPIO6 jumper; `tools/bench.sh` refuses to run without it). Quick run: `COUNT=200 IDLE_S=5 CONFIGS="irq poll:1000" tools/bench.sh`
 - Preserve transcripts: `make transcripts` (byte-for-byte copy into `transcripts/` + `SHA256SUMS`; run after the session's last message)
 - Hardware access check: `./build/crop_guard --probe` (add `--mode=poll` for polling)
+- Camera (standalone): `./build/crop_cam --check`; `./build/crop_cam --record --duration-s=5 --mkdir --verify` (videos in `data/video/`)
 
 ## Architecture
 
@@ -28,6 +29,7 @@ CS370 Term Project (Crop-Guardians): a PIR + HC-SR04 crop-threat monitor on a Ra
 - Integration: `range_policy` (`RANGE_ON_MOTION` is the default in the CLI) gates HC-SR04 triggering on the PIR's committed level. `pipe_ctx` holds the scheduling state (`next_trig`, `last_trig`, `motion`, `alerted`). `emit_distance` stores one `EV_THREAT` per motion episode when motion is active and an `HCSR04_OK` reading is ≤ `alert_cm`.
 - `gpio_mock` also simulates the HC-SR04 (`gpio_mock_set_echo`: a TRIG falling edge schedules an ECHO pulse) and the cost of a read (`gpio_mock_set_read_cost`), so busy-poll loops advance virtual time. Mock pipeline tests share `tests/mock/harness.h`.
 - `main.c`: CLI and SIGINT/SIGTERM handling. There is no SA_RESTART, so blocking waits are interrupted.
+- Camera (Phase 7, standalone; no link to sensors/pipeline): `camera.c` (pure: argv, filenames, list-cameras parsing, dir/file checks), `proc.c` (fork/execvp/waitpid with a CLOEXEC errno pipe, deadline → SIGINT → SIGKILL), `camera_run.c` (`cam_check_available`, `cam_record`, `cam_verify_ffprobe`), `cam_main.c` (`crop_cam`). It runs `rpicam-hello`/`rpicam-vid` (the `libcamera-*` names are not installed). Tests use `tests/mock/fakes/fake_rpicam.c` (mode set by `FAKE_CAM_MODE`). Design: `docs/camera.md`.
 - Physical-hardware procedures: `tests/hw/README.md`. Append every hardware run to `tests/hw/RESULTS.md`, and only record checks that actually ran.
 - Test separation is enforced at link time: `tests/unit` (software-only) links only the logic objects; `tests/mock` adds `gpio_mock`. Neither links libgpiod. Shared helpers: `tests/test_util.h` (`CHECK`, `CHECK_NEAR`, `TEST_DONE`).
 - Wiring (BCM and physical pins), the ECHO voltage divider and the pull-down: `docs/wiring.md`. The code uses BCM numbers; Python `GPIO.BOARD` uses physical ones (PIR = physical 37 = GPIO26).

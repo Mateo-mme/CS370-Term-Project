@@ -32,6 +32,20 @@ Platform: Pi 3 Model B Rev 1.2, kernel 6.18.50+rpt-rpi-v8, libgpiod 2.2.1.
 | _pending_  | HW-RNG-2  | no target | | |
 | _pending_  | HW-RNG-3  | multimeter on GPIO24 | | |
 
+## Camera (Phase 7)
+
+Platform for these runs: kernel 6.18.65+rpt-rpi-v8, rpicam-apps 1.15.0, libcamera 0.8.0.
+
+| Date       | Test      | Command (abridged) | Observed | Result |
+|------------|-----------|--------------------|----------|--------|
+| 2026-12-06 | HW-CAM-0  | `rpicam-hello --list-cameras` | `0 : ov5647 [2592x1944 10-bit GBRG]`, 4 modes (640x480 @ 62.5 fps to 2592x1944 @ 15.6 fps) | pass |
+| 2026-12-06 | still capture (run by user) | `rpicam-still -n -t 2000 -o ~/camtest/test.jpg` | "Device timeout detected", `Failed to queue buffer: Input/output error`. The kernel log showed `ov5647 10-0036: i2c read error ... = -5` and `stream on failed`. Pi power fine (`get_throttled=0x0`) | **fail**: the sensor stopped answering on I²C (ribbon cable). The user then got the camera working (reported); what was changed is not recorded |
+| 2026-12-06 | HW-CAM-1  | `crop_cam --check` | `camera available: 0 : ov5647 ...`, query 285 ms, exit 0 | pass |
+| 2026-12-06 | HW-CAM-2  | `crop_cam --record --duration-s=5 --mkdir --verify` | `cam_20261206T234802_000.h264`, 2 449 026 B, elapsed 8837 ms, ffprobe 147 frames; no `.part` left | pass (not yet viewed by a person) |
+| 2026-12-06 | HW-CAM-3  | `--duration-s=5 --repeat=10 --gap-ms=500 --verify` | 10/10 saved, distinct names, 2.51–2.53 MB, elapsed 6634–6939 ms, **151 frames each**; `pgrep rpicam-vid` = 0 afterwards | pass |
+| 2026-12-06 | HW-CAM-4  | `--record --duration-s=20`, SIGINT after 5 s | "recording interrupted: stopped on request after 5137 ms", exit 13, no rpicam-vid left, `.part` 1 587 090 B decodes to 95 frames | pass |
+| 2026-12-06 | HW-CAM-5  | the five fault commands | `--camera=1` → exit 3; missing probe utility → 2; missing recorder → 2 (no files left); missing directory → 5; read-only directory → 6. Each printed its specific reason | pass |
+
 ## Notes
 
 - **Stimulus spacing bug (found on hardware, fixed):** the first version
