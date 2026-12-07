@@ -30,6 +30,10 @@ typedef struct {
     uint64_t          timeout_ns;  /* SIGINT after this long */
     uint64_t          grace_ns;    /* then SIGKILL after this */
     const mono_clock *clk;         /* pipeline clock: timestamps in the results */
+    /* Optional: called after every result row (stored = row written and
+     * fsync'd), e.g. for the system log. */
+    void (*on_done)(void *ctx, const inv_row *row, bool stored);
+    void *on_done_ctx;
 } inv_runner_config;
 
 typedef struct {
@@ -50,11 +54,15 @@ typedef struct {
     char              id[64];
     char              log_path[512];
     unsigned          seq;
+    uint64_t          next_event_id; /* continues after the file's largest event_id */
     inv_runner_stats  stats;
 } inv_runner;
 
-/* Opens (creating, with header if empty) the results CSV. Returns 0, or -1
- * with errno set. */
+/* Opens (creating, with header if empty) the results CSV and continues its
+ * event_id sequence. Returns 0; -1 with errno set; or INV_OPEN_OLD_FORMAT if
+ * the file is not empty and its header is not INV_CSV_HEADER (the file is
+ * left untouched: move it aside). */
+#define INV_OPEN_OLD_FORMAT (-2)
 int inv_runner_open(inv_runner *r, const inv_runner_config *c);
 bool inv_runner_busy(const inv_runner *r);
 /* Starts an investigation. Returns 0 if the worker is running, or -1 if it

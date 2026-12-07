@@ -1,0 +1,94 @@
+/* Health monitor (slice 2): cumulative counts, sensor fault / recovery
+ * detection and the heartbeat, all written to the system log (runlog.h).
+ *
+ * Fed from the pipeline hooks (every stored sensor event, every tick) and
+ * from the investigation runner (every result row). Time is the pipeline
+ * clock, so mocked runs are deterministic.
+ *
+ * Faults (one "sensor_fault" line when one starts, one "sensor_recovered"
+ * line when it ends; never repeated while active):
+ *   hcsr04  - fault_echoes consecutive readings without a valid echo
+ *             (timeout or out of range); recovers at the next valid echo.
+ *   pir     - motion held continuously for pir_stuck_ns; recovers at motion_end.
+ *   camera  - camera_fails consecutive investigations whose status is not ok
+ *             (interrupted ones do not count); recovers at the next ok.
+ *   storage - a sensor-CSV or results-CSV write failed ("storage_error");
+ *             recovers ("storage_recovered") at the next successful write. */
+#ifndef MONITOR_H
+#define MONITOR_H
+
+#include "event.h"
+#include "investigate.h"
+#include "mono_clock.h"
+#include "runlog.h"
+
+#include <stdbool.h>
+#include <stdint.h>
+
+typedef struct {
+    uint64_t motion_episodes, distance_readings, range_timeouts, threats;
+    uint64_t investigations, inv_ok, inv_failed, bird, no_bird, unknown;
+    uint64_t faults;
+} mon_counts;
+
+/* Adds one sensor-CSV line (as written by csv_store) to c. The header and
+ * unparsable lines are ignored. */
+void mon_count_sensor_line(mon_counts *c, const char *line);
+/* Adds one results-CSV data line (inv_format_row) to c. */
+void mon_count_inv_line(mon_counts *c, const char *line);
+/* Scans a whole file (missing file = nothing). investigations: true for the
+ * results CSV, false for the sensor CSV. Returns 0 or -1 (read error). */
+int mon_count_file(mon_counts *c, const char *path, bool investigations);
+
+typedef enum { MON_HCSR04, MON_PIR, MON_CAMERA, MON_STORAGE, MON_NFAULTS } mon_fault_id;
+
+typedef struct {
+    bool     active;
+    uint64_t since_ns;
+} mon_fault;
+
+typedef struct {
+    unsigned fault_echoes;  /* default 10 */
+    uint64_t pir_stuck_ns;  /* default 600 s */
+    unsigned camera_fails;  /* default 2 */
+    uint64_t heartbeat_ns;  /* default 3600 s */
+} mon_params;
+
+void mon_params_default(mon_params *p);
+
+typedef struct {
+    mon_params        p;
+    runlog           *log;
+    const mono_clock *clk;
+    mon_counts        total;      /* cumulative, including restored */
+    mon_counts        at_last_hb; /* total at the previous heartbeat */
+    uint64_t          start_ns, next_hb_ns, heartbeats;
+    uint64_t          last_event_ns;
+    bool              have_event;
+    bool              motion;
+    uint64_t          motion_ns;
+    unsigned          bad_echoes, camera_fail_run;
+    mon_fault         f[MON_NFAULTS];
+    uint64_t          store_errors_seen, events_seen; /* sensor-CSV store watcher */
+    bool              storage_results; /* the storage fault came from the results CSV */
+} monitor;
+
+/* restored may be NULL (start from zero). now_ns: pipeline clock. */
+void mon_init(monitor *m, const mon_params *p, runlog *log, const mono_clock *clk,
+              const mon_counts *restored, uint64_t now_ns);
+void mon_on_event(monitor *m, const event_record *r);
+/* Heartbeat and the PIR stuck check. */
+void mon_on_tick(monitor *m, uint64_t now_ns);
+/* Sensor-CSV store watcher: pass the pipeline's running totals. */
+void mon_on_store_stats(monitor *m, uint64_t events_stored, uint64_t store_errors,
+                        uint64_t now_ns);
+/* One investigation result (inv_runner_config.on_done). */
+void mon_on_investigation(monitor *m, const inv_row *row, bool stored);
+
+const char *mon_fault_name(mon_fault_id id);
+/* Comma-separated active faults, or "none". */
+void mon_active_faults(const monitor *m, char *buf, size_t n);
+/* Appends the cumulative counts as fields (used by startup/heartbeat/shutdown). */
+void mon_put_counts(runlog_line *ln, const mon_counts *c, const char *prefix);
+
+#endif

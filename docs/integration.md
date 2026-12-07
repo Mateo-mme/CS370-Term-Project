@@ -55,7 +55,7 @@ It prints `result.<key>=<value>` lines, which go to `data/investigations/<inv_id
 ## Unified result (`data/investigations.csv`, one row per investigation, fsync'd)
 | Group | Columns |
 |---|---|
-| Identity | `inv_id`, `log` (the worker's log) |
+| Identity | `event_id` (1, 2, 3, … across restarts; added in slice 2, see `docs/logging.md`), `inv_id`, `log` (the worker's log) |
 | PIR + HC-SR04 | `t_motion_mono_ns` (episode start), `t_trigger_mono_ns` and `t_trigger_wall` (the confirming echo), `trigger_distance_cm`, `close_readings` |
 | Supervision | `spawn_latency_ms` (trigger → worker started), `total_ms` (trigger → result), `status`, `worker_exit` |
 | Classifier | `verdict`, `rule`, `n_frames`, `n_fg_frames`, `mean_fg_frac`, `max_fg_frac` |

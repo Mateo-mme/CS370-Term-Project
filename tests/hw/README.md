@@ -219,3 +219,22 @@ Record: the verdict, `fg_frac` per frame, and the stage times (record, frames, v
 - Ctrl-C during an investigation: `interrupted` row, and `pgrep -a 'rpicam|ffmpeg|crop_investigate'` empty afterwards.
 
 **HW-INV-5: latency.** For each investigation, look at `spawn_latency_ms`, the worker log's recording start, and the clip's first frame.
+
+## Storage and logging (slice 2)
+
+See `docs/logging.md`. Use a fresh `--log=`, `--out=` and `--inv-out=` per test, unless the test is about continuing a file. Old slice-1 results files are refused; that is expected.
+
+**HW-LOG-1: normal run.** `./build/crop_guard --investigate --min-cm=15 --alert-cm=24 --heartbeat-s=60 --duration-s=180 --out=<ev> --inv-out=<inv> --log=<log>`, with one investigation (print in place, wave from the side).
+Pass if `<log>` has `startup`, one `investigation event_id=1 ... classification=... video=...`, ≥ 2 `heartbeat` and `shutdown reason=duration`, and `<inv>` row 1 has event_id 1.
+
+**HW-LOG-2: restart continues.** Repeat HW-LOG-1 with the same three files.
+Pass if the new `startup` shows the previous totals, the new investigation has `event_id=2`, and the heartbeat totals include both runs.
+
+**HW-LOG-3: ultrasonic failure and recovery.** `--range=always --fault-echoes=10 --heartbeat-s=60`. After about 10 s, unplug the HC-SR04's ECHO wire (at the divider) for about 10 s, then reconnect it.
+Pass if there is exactly one `sensor_fault sensor=hcsr04` and then one `sensor_recovered sensor=hcsr04 down_s≈…`.
+
+**HW-LOG-4: camera failure.** `--investigate --worker=/nonexistent --cooldown-s=5`, then trigger twice.
+Pass if there are two `investigation ... status=spawn_error` lines and one `sensor_fault sensor=camera`. Then Ctrl-C should give `shutdown reason=signal`.
+
+**HW-LOG-5: hourly heartbeat.** Default options, idle, for more than 1 h.
+Pass if there is one heartbeat about 3600 s after `startup`.

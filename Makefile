@@ -14,7 +14,7 @@ BUILD := build
 # backend except through a gpio_backend passed in. Software-only tests link only these.
 LOGIC_SRCS := src/hcsr04.c src/pir.c src/csv.c src/metrics.c src/csv_store.c \
               src/mono_clock.c src/pipeline.c src/latency_match.c \
-              src/investigate.c src/classify.c
+              src/investigate.c src/classify.c src/runlog.c src/monitor.c
 # Scripted GPIO backend for mocked-hardware tests.
 MOCK_SRCS  := src/gpio_mock.c
 # Real-hardware backend (needs libgpiod-dev).
@@ -145,6 +145,13 @@ $(BUILD)/tests/mock/fakes/fake_investigate: tests/mock/fakes/fake_investigate.c
 	$(CC) $(CPPFLAGS) $(ALL_CFLAGS) -o $@ $<
 
 $(BUILD)/tests/mock/test_investigation: tests/mock/test_investigation.c $(LOGIC_OBJS) \
+		$(MOCK_OBJS) $(INV_RUN_OBJS) $(BUILD)/tests/mock/fakes/fake_investigate $(TEST_HDRS)
+	@mkdir -p $(dir $@)
+	$(CC) $(CPPFLAGS) $(ALL_CFLAGS) -o $@ $< $(LOGIC_OBJS) $(MOCK_OBJS) $(INV_RUN_OBJS)
+
+# Logging (slice 2): system log, monitor and event ids over the mock GPIO,
+# with the same fake worker.
+$(BUILD)/tests/mock/test_logging: tests/mock/test_logging.c $(LOGIC_OBJS) \
 		$(MOCK_OBJS) $(INV_RUN_OBJS) $(BUILD)/tests/mock/fakes/fake_investigate $(TEST_HDRS)
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(ALL_CFLAGS) -o $@ $< $(LOGIC_OBJS) $(MOCK_OBJS) $(INV_RUN_OBJS)

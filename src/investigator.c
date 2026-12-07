@@ -26,9 +26,53 @@ static int write_all(int fd, const char *s, size_t n)
     return 0;
 }
 
+/* Checks the header of an existing results file and finds its largest
+ * event_id. Returns 0 (also if the file does not exist or is empty), -1 with
+ * errno, or INV_OPEN_OLD_FORMAT. */
+static int scan_existing(const char *path, uint64_t *max_id)
+{
+    *max_id = 0;
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return errno == ENOENT ? 0 : -1;
+    char *line = NULL;
+    size_t cap = 0;
+    ssize_t len;
+    int rc = 0;
+    bool first = true;
+    while ((len = getline(&line, &cap, f)) >= 0) {
+        if (first) {
+            first = false;
+            if (strcmp(line, INV_CSV_HEADER) != 0) {
+                rc = INV_OPEN_OLD_FORMAT;
+                break;
+            }
+            continue;
+        }
+        char *fields[1];
+        if (inv_split_prefix(line, fields, 1) == 1) {
+            char *end;
+            errno = 0;
+            unsigned long long id = strtoull(fields[0], &end, 10);
+            if (!errno && end != fields[0] && *end == '\0' && id > *max_id)
+                *max_id = id; /* a torn last line or garbage is skipped */
+        }
+    }
+    if (rc == 0 && ferror(f))
+        rc = -1;
+    free(line);
+    fclose(f);
+    return rc;
+}
+
 int inv_runner_open(inv_runner *r, const inv_runner_config *c)
 {
     *r = (inv_runner){.c = *c, .csv_fd = -1, .pid = -1, .real = mono_clock_real()};
+    uint64_t max_id;
+    int rc = scan_existing(c->out_csv, &max_id);
+    if (rc != 0)
+        return rc;
+    r->next_event_id = max_id + 1;
     int fd = open(c->out_csv, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0644);
     if (fd < 0)
         return -1;
@@ -78,6 +122,7 @@ static void write_row(inv_runner *r, const char *status, int worker_exit,
                       const inv_worker_result *w, double spawn_ms)
 {
     inv_row row = {
+        .event_id = r->next_event_id++,
         .inv_id = r->id,
         .trig = r->trig,
         .t_trigger_wall = r->wall_trigger,
@@ -91,13 +136,18 @@ static void write_row(inv_runner *r, const char *status, int worker_exit,
         row.w = *w;
     char buf[8192];
     int k = inv_format_row(buf, sizeof buf, &row);
-    if (k < 0 || write_all(r->csv_fd, buf, (size_t)k) != 0 || fsync(r->csv_fd) != 0) {
+    bool stored = k >= 0 && write_all(r->csv_fd, buf, (size_t)k) == 0 && fsync(r->csv_fd) == 0;
+    if (!stored) {
         if (r->stats.write_errors++ == 0)
             perror("investigations csv");
-        return;
+    } else {
+        fprintf(stderr,
+                "crop_guard: investigation %s (event_id %llu): status=%s verdict=%s distance_cm=%.1f\n",
+                r->id, (unsigned long long)row.event_id, status,
+                w && w->verdict[0] ? w->verdict : "-", r->trig.distance_cm);
     }
-    fprintf(stderr, "crop_guard: investigation %s: status=%s verdict=%s distance_cm=%.1f\n",
-            r->id, status, w && w->verdict[0] ? w->verdict : "-", r->trig.distance_cm);
+    if (r->c.on_done)
+        r->c.on_done(r->c.on_done_ctx, &row, stored);
 }
 
 /* Creates <log_dir>/<id>.log exclusively; picks the id. Returns the fd or -1. */

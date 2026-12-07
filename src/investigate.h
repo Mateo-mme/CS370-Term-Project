@@ -71,12 +71,19 @@ int inv_parse_result(const char *text, inv_worker_result *out);
 
 /* ---------- unified result row ---------- */
 
+/* event_id: 1, 2, 3, ... across restarts (crop_guard continues after the
+ * largest id already in the file). Column indexes are used by monitor.c. */
 #define INV_CSV_HEADER                                                                    \
-    "inv_id,t_motion_mono_ns,t_trigger_mono_ns,t_trigger_wall,trigger_distance_cm,"      \
+    "event_id,inv_id,t_motion_mono_ns,t_trigger_mono_ns,t_trigger_wall,trigger_distance_cm,"      \
     "close_readings,spawn_latency_ms,total_ms,status,worker_exit,verdict,rule,n_frames," \
     "n_fg_frames,mean_fg_frac,max_fg_frac,video,frames_dir,log\n"
 
+#define INV_COL_EVENT_ID 0
+#define INV_COL_STATUS   9
+#define INV_COL_VERDICT  11
+
 typedef struct {
+    uint64_t           event_id;
     const char        *inv_id;
     inv_trigger        trig;
     struct timespec    t_trigger_wall;
@@ -90,5 +97,12 @@ typedef struct {
 
 /* One CSV row with trailing newline. Returns its length, or -1 if it does not fit. */
 int inv_format_row(char *dst, size_t n, const inv_row *r);
+
+/* Splits the first max_fields fields of a results-CSV line written by
+ * inv_format_row. Only fields before `video` are supported: none of them can
+ * contain a comma or quote (ids, numbers, status/verdict/rule words), so a
+ * plain split is exact there. fields[k] point into line (modified in place).
+ * Returns the number of fields found (<= max_fields). */
+int inv_split_prefix(char *line, char **fields, int max_fields);
 
 #endif

@@ -180,8 +180,8 @@ static int data_rows(const char *csv)
     return n;
 }
 
-enum { F_DIST = 4, F_READINGS = 5, F_SPAWN = 6, F_STATUS = 8, F_EXIT = 9, F_VERDICT = 10,
-       F_NFRAMES = 12, F_LOG = 18 };
+enum { F_EVENT_ID = 0, F_DIST = 5, F_READINGS = 6, F_SPAWN = 7, F_STATUS = 9, F_EXIT = 10,
+       F_VERDICT = 11, F_NFRAMES = 13, F_LOG = 19 };
 
 static void expect_row(const inv_run *r, const char *status, const char *exit_code,
                        const char *verdict)

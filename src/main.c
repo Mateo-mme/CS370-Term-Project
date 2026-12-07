@@ -5,7 +5,9 @@
 #include "investigate.h"
 #include "investigator.h"
 #include "mono_clock.h"
+#include "monitor.h"
 #include "pipeline.h"
+#include "runlog.h"
 
 #include <errno.h>
 #include <inttypes.h>
@@ -21,6 +23,7 @@
 #define DEFAULT_OUT  "data/events.csv"
 #define DEFAULT_INV_OUT "data/investigations.csv"
 #define DEFAULT_INV_LOG_DIR "data/investigations"
+#define DEFAULT_LOG "data/system.log"
 
 static volatile sig_atomic_t stop_requested;
 
@@ -62,7 +65,14 @@ static void usage(const char *prog)
             "  --inv-out=PATH      results CSV (default " DEFAULT_INV_OUT ");\n"
             "                      worker logs go to " DEFAULT_INV_LOG_DIR "/\n"
             "  --worker=PATH       worker program (default: crop_investigate next to\n"
-            "                      this program)\n",
+            "                      this program)\n"
+            "system log (always on):\n"
+            "  --log=PATH          startup, heartbeat, investigations, sensor faults and\n"
+            "                      recoveries, errors, shutdown (default " DEFAULT_LOG ")\n"
+            "  --heartbeat-s=N     heartbeat interval, 1-3600 (default 3600)\n"
+            "  --fault-echoes=N    HC-SR04 fault after N readings in a row without a\n"
+            "                      valid echo (default 10)\n"
+            "  --pir-stuck-s=N     PIR fault if motion is held N s (default 600)\n",
             prog);
 }
 
@@ -133,6 +143,82 @@ static void ensure_parent_dir(const char *path)
         perror(dir);
 }
 
+/* ---------- system log glue ---------- */
+
+/* Pipeline hooks: the monitor sees every event and tick; the investigation
+ * session (if any) runs after it. */
+typedef struct {
+    monitor              *mon;
+    inv_session          *inv;   /* NULL without --investigate */
+    const pipeline_stats *stats; /* the running pipeline's counters */
+} app_ctx;
+
+static void app_on_event(void *ctx, const event_record *r)
+{
+    app_ctx *a = ctx;
+    mon_on_event(a->mon, r);
+    if (a->inv)
+        inv_session_on_event(a->inv, r);
+}
+
+static void app_on_tick(void *ctx, uint64_t now_ns)
+{
+    app_ctx *a = ctx;
+    mon_on_tick(a->mon, now_ns);
+    mon_on_store_stats(a->mon, a->stats->events, a->stats->store_errors, now_ns);
+    if (a->inv)
+        inv_session_on_tick(a->inv, now_ns);
+}
+
+static void on_inv_done(void *ctx, const inv_row *row, bool stored)
+{
+    mon_on_investigation(ctx, row, stored);
+}
+
+static void log_msg(runlog *l, const mono_clock *clk, const char *level, const char *event,
+                    const char *component, const char *msg, int err)
+{
+    runlog_line ln;
+    struct timespec w;
+    clk->wall(clk->ctx, &w);
+    runlog_begin(&ln, w, level, event);
+    runlog_str(&ln, "component", component);
+    runlog_str(&ln, "msg", msg);
+    if (err)
+        runlog_str(&ln, "errno", strerror(err));
+    runlog_commit(l, &ln);
+}
+
+/* Writes the shutdown line and closes the log. Returns 1 (for error exits). */
+static int log_shutdown(runlog *l, const mono_clock *clk, const char *reason,
+                        const pipeline_stats *st, const monitor *mon)
+{
+    runlog_line ln;
+    struct timespec w;
+    clk->wall(clk->ctx, &w);
+    runlog_begin(&ln, w, strcmp(reason, "error") == 0 ? "error" : "info", "shutdown");
+    runlog_str(&ln, "reason", reason);
+    if (mon) {
+        runlog_u64(&ln, "uptime_s", (clk->now(clk->ctx) - mon->start_ns) / 1000000000ULL);
+        char faults[64];
+        mon_active_faults(mon, faults, sizeof faults);
+        runlog_str(&ln, "faults", faults);
+    }
+    if (st) {
+        runlog_u64(&ln, "run_events", st->events);
+        runlog_u64(&ln, "run_pir_edges", st->pir_edges);
+        runlog_u64(&ln, "run_ranges", st->ranges);
+        runlog_u64(&ln, "run_range_timeouts", st->range_timeouts);
+        runlog_u64(&ln, "run_threats", st->threats);
+        runlog_u64(&ln, "run_store_errors", st->store_errors);
+    }
+    if (mon)
+        mon_put_counts(&ln, &mon->total, "total_");
+    runlog_commit(l, &ln);
+    runlog_close(l);
+    return 1;
+}
+
 int main(int argc, char **argv)
 {
     const char *chip = DEFAULT_CHIP;
@@ -143,6 +229,8 @@ int main(int argc, char **argv)
     bool investigate = false;
     uint64_t min_cm = 20, confirm = 2, cooldown_s = 30, clip_s = 3;
     const char *inv_out = DEFAULT_INV_OUT, *worker = NULL;
+    const char *log_path = DEFAULT_LOG;
+    uint64_t heartbeat_s = 3600, fault_echoes = 10, pir_stuck_s = 600;
     pipeline_config cfg = {.mode = PIPE_IRQ, .range = RANGE_ON_MOTION, .print_events = true};
 
     for (int i = 1; i < argc; i++) {
@@ -171,6 +259,8 @@ int main(int argc, char **argv)
             inv_out = argv[i] + 10;
         else if (strncmp(argv[i], "--worker=", 9) == 0 && argv[i][9])
             worker = argv[i] + 9;
+        else if (strncmp(argv[i], "--log=", 6) == 0 && argv[i][6])
+            log_path = argv[i] + 6;
         else if (parse_u64_opt(argv[i], "--poll-us", &poll_us, &bad) ||
                  parse_u64_opt(argv[i], "--debounce-ms", &debounce_ms, &bad) ||
                  parse_u64_opt(argv[i], "--duration-s", &duration_s, &bad) ||
@@ -180,7 +270,10 @@ int main(int argc, char **argv)
                  parse_u64_opt(argv[i], "--min-cm", &min_cm, &bad) ||
                  parse_u64_opt(argv[i], "--confirm", &confirm, &bad) ||
                  parse_u64_opt(argv[i], "--cooldown-s", &cooldown_s, &bad) ||
-                 parse_u64_opt(argv[i], "--clip-s", &clip_s, &bad)) {
+                 parse_u64_opt(argv[i], "--clip-s", &clip_s, &bad) ||
+                 parse_u64_opt(argv[i], "--heartbeat-s", &heartbeat_s, &bad) ||
+                 parse_u64_opt(argv[i], "--fault-echoes", &fault_echoes, &bad) ||
+                 parse_u64_opt(argv[i], "--pir-stuck-s", &pir_stuck_s, &bad)) {
             if (bad) {
                 fprintf(stderr, "invalid number in %s\n", argv[i]);
                 return 2;
@@ -201,6 +294,12 @@ int main(int argc, char **argv)
     if (range_ms * 1000000 < HCSR04_MIN_INTERVAL_NS) {
         fprintf(stderr, "--range-ms must be >= %llu (HC-SR04 cycle time)\n",
                 HCSR04_MIN_INTERVAL_NS / 1000000);
+        return 2;
+    }
+
+    if (heartbeat_s == 0 || heartbeat_s > 3600 || fault_echoes == 0 || fault_echoes > 1000 ||
+        pir_stuck_s == 0 || pir_stuck_s > 86400) {
+        fprintf(stderr, "need heartbeat-s 1-3600, fault-echoes 1-1000, pir-stuck-s 1-86400\n");
         return 2;
     }
 
@@ -234,21 +333,50 @@ int main(int argc, char **argv)
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
 
+    /* The system log comes first, so every later failure is recorded. */
+    ensure_parent_dir(log_path);
+    static runlog slog;
+    if (runlog_open(&slog, log_path) < 0) {
+        perror(log_path);
+        return 1;
+    }
+    mono_clock clk = mono_clock_real();
+
+    /* Cumulative counts continue from what the files already hold. */
+    mon_counts restored = {0};
+    if (mon_count_file(&restored, out, false) < 0 ||
+        (investigate && mon_count_file(&restored, inv_out, true) < 0))
+        log_msg(&slog, &clk, "warn", "error", "storage", "could not read existing data for counts",
+                errno);
+
     ensure_parent_dir(out);
     csv_store store;
     if (csv_store_open(&store, out) < 0) {
+        int e = errno;
         perror(out);
-        return 1;
+        log_msg(&slog, &clk, "error", "error", "storage", out, e);
+        return log_shutdown(&slog, &clk, "error", NULL, NULL);
     }
 
     gpio_backend *b = gpio_libgpiod_open(chip, cfg.pir_pin, cfg.mode == PIPE_IRQ);
     if (!b) {
         fprintf(stderr, "could not open GPIO lines on %s\n", chip);
+        log_msg(&slog, &clk, "error", "error", "gpio", "could not open GPIO lines", 0);
         csv_store_close(&store);
-        return 1;
+        return log_shutdown(&slog, &clk, "error", NULL, NULL);
     }
 
-    mono_clock clk = mono_clock_real();
+    static monitor mon;
+    mon_params mp;
+    mon_params_default(&mp);
+    mp.heartbeat_ns = heartbeat_s * 1000000000ULL;
+    mp.fault_echoes = (unsigned)fault_echoes;
+    mp.pir_stuck_ns = pir_stuck_s * 1000000000ULL;
+    mon_init(&mon, &mp, &slog, &clk, &restored, clk.now(clk.ctx));
+
+    pipeline_stats stats = {0};
+    static app_ctx app;
+    app = (app_ctx){.mon = &mon, .stats = &stats};
 
     static inv_session ic; /* static: large, and lives for the whole run */
     char worker_buf[512];
@@ -274,32 +402,70 @@ int main(int argc, char **argv)
             .timeout_ns = (clip_s + 60) * 1000000000ULL,
             .grace_ns = 3000000000ULL,
             .clk = &clk,
+            .on_done = on_inv_done,
+            .on_done_ctx = &mon,
         };
-        if (inv_session_open(&ic, &ip, &rc) < 0) {
-            perror(inv_out);
+        int orc = inv_session_open(&ic, &ip, &rc);
+        if (orc != 0) {
+            int e = errno;
+            const char *why = orc == INV_OPEN_OLD_FORMAT
+                                  ? "results file has an older format (no event_id column); "
+                                    "move it aside or use --inv-out"
+                                  : inv_out;
+            fprintf(stderr, "crop_guard: %s: %s\n", inv_out,
+                    orc == INV_OPEN_OLD_FORMAT ? why : strerror(e));
+            log_msg(&slog, &clk, "error", "error", "storage", why,
+                    orc == INV_OPEN_OLD_FORMAT ? 0 : e);
             b->close(b);
             csv_store_close(&store);
-            return 1;
+            return log_shutdown(&slog, &clk, "error", NULL, &mon);
         }
-        cfg.hooks = (pipeline_hooks){
-            .on_event = inv_session_on_event, .on_tick = inv_session_on_tick, .ctx = &ic};
+        app.inv = &ic;
         fprintf(stderr,
                 "crop_guard: investigate: motion + %" PRIu64 " echo(es) in [%" PRIu64 ", %" PRIu64
                 "] cm -> %s --clip-s=%" PRIu64 "; cooldown %" PRIu64 " s; results %s\n",
                 confirm, min_cm, alert_cm, worker, clip_s, cooldown_s, inv_out);
     }
-    static const char *const range_names[] = {"off", "always", "motion"};
-    fprintf(stderr, "crop_guard: mode=%s backend=%s range=%s alert_cm=%" PRIu64 " out=%s%s\n",
-            pipeline_mode_name(cfg.mode), b->name, range_names[cfg.range], alert_cm, out,
-            cfg.duration_ns ? "" : " (Ctrl-C to stop)");
+    cfg.hooks = (pipeline_hooks){.on_event = app_on_event, .on_tick = app_on_tick, .ctx = &app};
 
-    pipeline_stats stats;
+    static const char *const range_names[] = {"off", "always", "motion"};
+    fprintf(stderr, "crop_guard: mode=%s backend=%s range=%s alert_cm=%" PRIu64 " out=%s log=%s%s\n",
+            pipeline_mode_name(cfg.mode), b->name, range_names[cfg.range], alert_cm, out,
+            log_path, cfg.duration_ns ? "" : " (Ctrl-C to stop)");
+    {
+        runlog_line ln;
+        struct timespec w;
+        clk.wall(clk.ctx, &w);
+        runlog_begin(&ln, w, "info", "startup");
+        runlog_i64(&ln, "pid", (int64_t)getpid());
+        runlog_str(&ln, "mode", pipeline_mode_name(cfg.mode));
+        runlog_str(&ln, "backend", b->name);
+        runlog_str(&ln, "range", range_names[cfg.range]);
+        runlog_u64(&ln, "alert_cm", alert_cm);
+        runlog_str(&ln, "investigate", investigate ? "yes" : "no");
+        if (investigate) {
+            runlog_u64(&ln, "min_cm", min_cm);
+            runlog_u64(&ln, "confirm", confirm);
+            runlog_u64(&ln, "cooldown_s", cooldown_s);
+            runlog_u64(&ln, "next_event_id", ic.run.next_event_id);
+            runlog_str(&ln, "inv_out", inv_out);
+        }
+        runlog_u64(&ln, "duration_s", duration_s);
+        runlog_u64(&ln, "heartbeat_s", heartbeat_s);
+        runlog_str(&ln, "out", out);
+        mon_put_counts(&ln, &restored, "total_");
+        runlog_commit(&slog, &ln);
+    }
+
     struct rusage ru0, ru1;
     getrusage(RUSAGE_SELF, &ru0);
     uint64_t t0 = clk.now(clk.ctx);
     int rc = pipeline_run(&cfg, b, &clk, &store, &stop_requested, &stats);
     uint64_t wall_us = (clk.now(clk.ctx) - t0) / 1000;
     getrusage(RUSAGE_SELF, &ru1);
+    if (rc != 0)
+        log_msg(&slog, &clk, "error", "error", "gpio", "GPIO read/write/wait failed; stopping",
+                0);
 
     if (investigate) {
         /* Duration over: let a running investigation finish. Ctrl-C/SIGTERM:
@@ -315,6 +481,7 @@ int main(int argc, char **argv)
                 ic.run.stats.started, ic.run.stats.finished, ic.run.stats.spawn_errors,
                 ic.run.stats.write_errors);
     }
+    mon_on_store_stats(&mon, stats.events, stats.store_errors, clk.now(clk.ctx));
 
     b->close(b);
     csv_store_close(&store);
@@ -334,5 +501,10 @@ int main(int argc, char **argv)
             user_us, sys_us, wall_us,
             wall_us ? 100.0 * (double)(user_us + sys_us) / (double)wall_us : 0.0);
     bool inv_ok = !investigate || ic.run.stats.write_errors == 0;
-    return (rc == 0 && stats.store_errors == 0 && inv_ok) ? 0 : 1;
+    int status = (rc == 0 && stats.store_errors == 0 && inv_ok) ? 0 : 1;
+    log_shutdown(&slog, &clk, rc != 0 ? "error" : stop_requested ? "signal" : "duration", &stats,
+                 &mon);
+    if (slog.write_errors)
+        status = 1;
+    return status;
 }

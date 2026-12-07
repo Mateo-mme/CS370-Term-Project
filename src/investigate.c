@@ -154,10 +154,27 @@ int inv_format_row(char *dst, size_t n, const inv_row *r)
     else
         snprintf(stats, sizeof stats, ",,,");
 
-    int k = snprintf(dst, n, "%s,%llu,%llu,%s,%.2f,%u,%s,%.1f,%s,%s,%s,%s,%s,%s,%s,%s\n", id,
+    int k = snprintf(dst, n, "%llu,%s,%llu,%llu,%s,%.2f,%u,%s,%.1f,%s,%s,%s,%s,%s,%s,%s,%s\n",
+                     (unsigned long long)r->event_id, id,
                      (unsigned long long)r->trig.t_motion_ns,
                      (unsigned long long)r->trig.t_trigger_ns, wall, r->trig.distance_cm,
                      r->trig.readings, spawn, r->total_ms, status, exit_code, verdict, rule,
                      stats, video, frames, log);
     return (k < 0 || (size_t)k >= n) ? -1 : k;
+}
+
+int inv_split_prefix(char *line, char **fields, int max_fields)
+{
+    int n = 0;
+    char *p = line;
+    while (n < max_fields) {
+        fields[n++] = p;
+        size_t len = strcspn(p, ",\r\n");
+        bool more = p[len] == ',';
+        p[len] = '\0';
+        if (!more)
+            break;
+        p += len + 1;
+    }
+    return n;
 }

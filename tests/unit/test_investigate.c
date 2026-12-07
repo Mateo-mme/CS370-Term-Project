@@ -167,6 +167,7 @@ static void test_parse_result(void)
 static void test_format_row(void)
 {
     inv_row r = {
+        .event_id = 12,
         .inv_id = "inv_20261207T040000_000",
         .trig = {.t_motion_ns = 1000, .t_trigger_ns = 2000, .distance_cm = 48.25, .readings = 2},
         .t_trigger_wall = {.tv_sec = 0, .tv_nsec = 0},
@@ -186,7 +187,7 @@ static void test_format_row(void)
     strcpy(r.w.frames_dir, "data/frames/x");
     char buf[4096];
     CHECK(inv_format_row(buf, sizeof buf, &r) > 0);
-    CHECK(strcmp(buf, "inv_20261207T040000_000,1000,2000,1970-01-01T00:00:00.000000Z,48.25,2,"
+    CHECK(strcmp(buf, "12,inv_20261207T040000_000,1000,2000,1970-01-01T00:00:00.000000Z,48.25,2,"
                       "1.5,8123.4,ok,0,bird,sauvola_fg>=0.04@50%,6,4,0.0610,0.0900,"
                       "\"data/video/a,b.h264\",data/frames/x,"
                       "data/investigations/inv_20261207T040000_000.log\n") == 0);
@@ -199,13 +200,27 @@ static void test_format_row(void)
     int commas = 0;
     for (const char *p = buf; *p; p++)
         commas += *p == ',';
-    CHECK(commas == 18);
+    CHECK(commas == 19);
     CHECK(strstr(buf, ",spawn_error,,,,,,,,,,\n") != NULL);
     int hc = 0;
     for (const char *p = INV_CSV_HEADER; *p; p++)
         hc += *p == ',';
-    CHECK(hc == 18);
+    CHECK(hc == 19);
     CHECK(inv_format_row(buf, 10, &r) == -1);
+
+    /* The prefix splitter reads back what inv_format_row wrote. */
+    CHECK(inv_format_row(buf, sizeof buf, &r) > 0);
+    char *f[INV_COL_VERDICT + 1];
+    CHECK(inv_split_prefix(buf, f, INV_COL_VERDICT + 1) == INV_COL_VERDICT + 1);
+    CHECK(strcmp(f[INV_COL_EVENT_ID], "12") == 0);
+    CHECK(strcmp(f[INV_COL_STATUS], "ok") == 0);
+    CHECK(strcmp(f[INV_COL_VERDICT], "bird") == 0);
+    char hdr[] = INV_CSV_HEADER;
+    CHECK(inv_split_prefix(hdr, f, INV_COL_VERDICT + 1) == INV_COL_VERDICT + 1);
+    CHECK(strcmp(f[INV_COL_EVENT_ID], "event_id") == 0 && strcmp(f[INV_COL_STATUS], "status") == 0 &&
+          strcmp(f[INV_COL_VERDICT], "verdict") == 0);
+    char shortline[] = "1,a,b\n";
+    CHECK(inv_split_prefix(shortline, f, 5) == 3 && strcmp(f[2], "b") == 0);
 }
 
 int main(void)
