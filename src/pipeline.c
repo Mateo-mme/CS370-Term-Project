@@ -53,6 +53,15 @@ static void store_event(pipe_ctx *p, event_record *r)
             fputs(row, stdout);
         fflush(stdout);
     }
+
+    if (p->cfg->hooks.on_event)
+        p->cfg->hooks.on_event(p->cfg->hooks.ctx, r);
+}
+
+static void tick(pipe_ctx *p, uint64_t now)
+{
+    if (p->cfg->hooks.on_tick)
+        p->cfg->hooks.on_tick(p->cfg->hooks.ctx, now);
 }
 
 static uint64_t max_u64(uint64_t a, uint64_t b)
@@ -176,6 +185,7 @@ static int run_irq(pipe_ctx *p, gpio_backend *b, volatile sig_atomic_t *stop)
         uint64_t now = now_ns(p);
         if (should_stop(cfg, stop, start, now))
             break;
+        tick(p, now);
 
         if (ranging_active(p) && rng.phase == HCSR04_IDLE && now >= p->next_trig) {
             uint64_t trig;
@@ -280,6 +290,7 @@ static int run_poll(pipe_ctx *p, gpio_backend *b, volatile sig_atomic_t *stop)
         uint64_t now = now_ns(p);
         if (should_stop(cfg, stop, start, now))
             break;
+        tick(p, now);
 
         level = b->read(b, p->pir_pin);
         if (level < 0) {

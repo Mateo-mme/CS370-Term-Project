@@ -18,6 +18,17 @@ typedef enum { PIPE_IRQ, PIPE_POLL } pipe_mode;
  * moving. */
 typedef enum { RANGE_OFF = 0, RANGE_ALWAYS, RANGE_ON_MOTION } range_policy;
 
+/* Optional observer, used by crop_guard --investigate (all fields NULL = no
+ * hooks, and the pipeline behaves exactly as without them).
+ *   on_event: called after each event has been stored (and printed).
+ *   on_tick:  called once per loop pass with the pipeline clock's now; in irq
+ *             mode at least every 100 ms, in poll mode every sample. */
+typedef struct {
+    void (*on_event)(void *ctx, const event_record *r);
+    void (*on_tick)(void *ctx, uint64_t now_ns);
+    void *ctx;
+} pipeline_hooks;
+
 typedef struct {
     pipe_mode    mode;
     unsigned int pir_pin;           /* PIR input line; 0 = PIN_PIR (GPIO26) */
@@ -28,6 +39,7 @@ typedef struct {
     uint64_t     range_interval_ns; /* HC-SR04 trigger period, >= 60 ms (unless RANGE_OFF) */
     double       alert_cm;          /* threat if motion + echo closer than this; 0 = off */
     bool         print_events;      /* also print each stored event to stdout */
+    pipeline_hooks hooks;           /* optional; zero-initialised = none */
 } pipeline_config;
 
 typedef struct {

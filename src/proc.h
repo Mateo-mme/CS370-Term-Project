@@ -35,6 +35,11 @@ typedef struct {
 int proc_wait(pid_t pid, uint64_t deadline_ns, uint64_t grace_ns,
               volatile sig_atomic_t *stop, proc_outcome *out);
 
+/* One non-blocking check: waitpid(pid, WNOHANG). Returns 1 if the child was
+ * reaped (out->exited/signaled filled, the other flags false), 0 if it is
+ * still running, -1 on error (errno set). */
+int proc_poll(pid_t pid, proc_outcome *out);
+
 /* Runs argv with stdout+stderr captured into buf (NUL-terminated, at most
  * cap-1 bytes kept; the rest is drained and discarded), with a timeout.
  * Returns 0 with *out filled, or -1 if the process could not be started

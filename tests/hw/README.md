@@ -168,3 +168,54 @@ Pass if: `ok`, sd_y ≈ 0 for the grey image, 0 regions with Otsu and Sauvola on
 **HW-FX-5: memory.** `valgrind --leak-check=full --error-exitcode=1 ./build/crop_features <frames and invalid files>`
 and `valgrind --leak-check=full --error-exitcode=1 ./build/tests/unit/test_imgfeat`.
 Pass if: "All heap blocks were freed" and exit status not 1.
+
+## Feature evaluation (Phase 8, slice 3)
+
+`crop_feval` on `crop_features` CSVs and a hand-written labels file (see `docs/feval.md`).
+The output measures separation; it is not detection accuracy for a deployed system.
+
+**HW-FE-1: labelled runs (fixed camera, one session).**
+1. Record and extract (`crop_frames --interval-ms=500`, plus `--format=jpg` for viewing) these runs:
+   - 1 empty run used **only** as the KNN background
+   - at least 3 empty runs
+   - at least 3 bird runs (real or proxy), with the bird at different positions and distances
+2. Write `labels.csv`: one `<run dir>/,none|bird` line per run. After viewing the JPGs, add frame lines (`skip`, or `none` where the bird is out of view). Do not label the background run.
+3. Run `crop_features` with `--bg-dir=<bg run>`, `--mask=otsu` and `--mask=sauvola` on the labelled runs, then `crop_feval --labels=labels.csv` on each CSV.
+
+Record: the top features by `bacc_loro` (not by AUC) for each mask, `folds_used`, and whether the birds were real or proxy.
+
+**HW-FE-2: error handling.** Each must name the file and line (or the file) and exit with the code shown:
+
+| Input | Expected exit |
+|---|---|
+| a label other than bird, none or skip | 3 |
+| a features row with the wrong number of fields | 3 |
+| a `--regions` CSV | 3 |
+| a missing file | 2 |
+
+Also run valgrind as in HW-FX-5.
+
+## Integrated system (integration slice 1)
+
+`crop_guard --investigate` (see `docs/integration.md`). Use `--out=` and `--inv-out=` to keep each test's files apart.
+
+**HW-INT-1: PIR check.** `./build/crop_guard --duration-s=20 --range=off --out=<f>` while waving in front of the PIR.
+Pass if: `motion_start`/`motion_end` rows appear. The last PIR entry in RESULTS is user-reported only.
+
+**HW-INT-2: worker alone.** `./build/crop_investigate` with the empty scene, then with the (proxy) bird.
+Record: the verdict, `fg_frac` per frame, and the stage times (record, frames, verdict).
+
+**HW-INT-3: integrated scenarios** (`./build/crop_guard --investigate --duration-s=120 ...`):
+
+| Scenario | Expect |
+|---|---|
+| Walk in, place the proxy bird within 200 cm of the HC-SR04, step back | 1 investigation; verdict recorded |
+| Motion only beyond 200 cm (no object near) | `distance` rows, no investigation |
+| A second approach within `--cooldown-s` | no second investigation |
+| Hand or other object close, no bird | 1 investigation; record the verdict honestly (a false positive is expected) |
+
+**HW-INT-4: faults.**
+- `--worker=/nonexistent`, then trigger: `spawn_error` row.
+- Ctrl-C during an investigation: `interrupted` row, and `pgrep -a 'rpicam|ffmpeg|crop_investigate'` empty afterwards.
+
+**HW-INT-5: latency.** For each investigation, look at `spawn_latency_ms`, the worker log's recording start, and the clip's first frame.

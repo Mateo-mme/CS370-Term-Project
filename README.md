@@ -9,6 +9,8 @@ The core is C17 and uses libgpiod v2.
 | `docs/milestone1.md` | Milestone 1 requirements → where each is met, with evidence; known gaps |
 | `docs/camera.md` | Standalone camera capture (`crop_cam`): rpicam-vid child process, duration control, error codes |
 | `docs/frames.md` | Frame extraction from recordings (`crop_frames`): ffmpeg child process, sampling, PPM output, error codes |
+| `docs/integration.md` | Integrated system (`crop_guard --investigate`): PIR + HC-SR04 decision, camera capture and provisional rule in a child process, unified results CSV |
+| `docs/feval.md` | Feature evaluation against hand labels (`crop_feval`): AUC, thresholds, leave-one-run-out; labels file format |
 | `docs/features.md` | Visual features of frames (`crop_features`): brightness, colour, edges, Otsu/Sauvola/KNN masks, region shape; limits of each |
 | `docs/wiring.md` | Pins (BCM and physical), the ECHO voltage divider, the input pull-down |
 | `results/README.md` | Interrupt vs. polling results and interpretation |
@@ -19,7 +21,7 @@ The core is C17 and uses libgpiod v2.
 
 ```sh
 sudo apt install libgpiod-dev   # one-time
-make                            # builds build/crop_guard, crop_cam, crop_frames, crop_features (-Wall -Wextra -Werror)
+make                            # builds build/crop_guard, crop_cam, crop_frames, crop_features, crop_feval, crop_investigate (-Wall -Wextra -Werror)
 make check-flags                # clean rebuild + all tests
 ```
 
@@ -34,6 +36,8 @@ make check-flags                # clean rebuild + all tests
 ./build/crop_cam --check                    # camera (standalone, see docs/camera.md)
 ./build/crop_frames data/video/<file>.h264  # frames from a recording (see docs/frames.md)
 ./build/crop_features data/frames/<run>/frame_*.ppm  # feature CSV per frame (see docs/features.md)
+./build/crop_guard --investigate          # sensors decide, camera + rule investigate (docs/integration.md)
+./build/crop_feval --labels=labels.csv features.csv  # how well each feature separates labelled frames (docs/feval.md)
 ./build/crop_cam --record --duration-s=5 --mkdir --verify
 ./build/crop_guard --duration-s=60 --out=data/run.csv --quiet
 ./build/crop_guard --probe                  # hardware access check only

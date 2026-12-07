@@ -2,6 +2,8 @@
 #include "csv_store.h"
 #include "gpio_backend.h"
 #include "hcsr04.h"
+#include "investigate.h"
+#include "investigator.h"
 #include "mono_clock.h"
 #include "pipeline.h"
 
@@ -13,9 +15,12 @@
 #include <string.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #define DEFAULT_CHIP "/dev/gpiochip0"
 #define DEFAULT_OUT  "data/events.csv"
+#define DEFAULT_INV_OUT "data/investigations.csv"
+#define DEFAULT_INV_LOG_DIR "data/investigations"
 
 static volatile sig_atomic_t stop_requested;
 
@@ -44,7 +49,20 @@ static void usage(const char *prog)
             "  --pir-pin=N         BCM line used as the PIR input (default 26; the\n"
             "                      latency benchmark uses the GPIO6 loopback)\n"
             "  --quiet             do not print events to stdout\n"
-            "  --probe             open the GPIO lines, print PIR/ECHO levels, and exit\n",
+            "  --probe             open the GPIO lines, print PIR/ECHO levels, and exit\n"
+            "investigation (off unless --investigate):\n"
+            "  --investigate       when the PIR reports motion AND --confirm consecutive\n"
+            "                      echoes lie in [--min-cm, --alert-cm], record a clip and\n"
+            "                      classify it in a child process (crop_investigate);\n"
+            "                      one row per investigation in --inv-out\n"
+            "  --min-cm=N          lower distance bound (default 20)\n"
+            "  --confirm=N         consecutive in-band echoes required (default 2)\n"
+            "  --cooldown-s=N      pause after an investigation (default 30)\n"
+            "  --clip-s=N          clip length (default 3)\n"
+            "  --inv-out=PATH      results CSV (default " DEFAULT_INV_OUT ");\n"
+            "                      worker logs go to " DEFAULT_INV_LOG_DIR "/\n"
+            "  --worker=PATH       worker program (default: crop_investigate next to\n"
+            "                      this program)\n",
             prog);
 }
 
@@ -82,6 +100,23 @@ static uint64_t tv_diff_us(struct timeval a, struct timeval b)
     return (uint64_t)((a.tv_sec - b.tv_sec) * 1000000 + (a.tv_usec - b.tv_usec));
 }
 
+/* Default worker: crop_investigate in the same directory as this program. */
+static void default_worker(char *buf, size_t n)
+{
+    ssize_t len = readlink("/proc/self/exe", buf, n - 1);
+    if (len <= 0) {
+        snprintf(buf, n, "crop_investigate");
+        return;
+    }
+    buf[len] = '\0';
+    char *slash = strrchr(buf, '/');
+    size_t dir = slash ? (size_t)(slash - buf) + 1 : 0;
+    if (dir + sizeof "crop_investigate" > n)
+        snprintf(buf, n, "crop_investigate");
+    else
+        memcpy(buf + dir, "crop_investigate", sizeof "crop_investigate");
+}
+
 /* Creates the parent directory of path if it has one (one level only). */
 static void ensure_parent_dir(const char *path)
 {
@@ -105,6 +140,9 @@ int main(int argc, char **argv)
     bool do_probe = false;
     uint64_t poll_us = 1000, debounce_ms = 0, duration_s = 0, range_ms = 100, alert_cm = 200;
     uint64_t pir_pin = PIN_PIR;
+    bool investigate = false;
+    uint64_t min_cm = 20, confirm = 2, cooldown_s = 30, clip_s = 3;
+    const char *inv_out = DEFAULT_INV_OUT, *worker = NULL;
     pipeline_config cfg = {.mode = PIPE_IRQ, .range = RANGE_ON_MOTION, .print_events = true};
 
     for (int i = 1; i < argc; i++) {
@@ -127,12 +165,22 @@ int main(int argc, char **argv)
             cfg.range = RANGE_OFF;
         else if (strcmp(argv[i], "--quiet") == 0)
             cfg.print_events = false;
+        else if (strcmp(argv[i], "--investigate") == 0)
+            investigate = true;
+        else if (strncmp(argv[i], "--inv-out=", 10) == 0 && argv[i][10])
+            inv_out = argv[i] + 10;
+        else if (strncmp(argv[i], "--worker=", 9) == 0 && argv[i][9])
+            worker = argv[i] + 9;
         else if (parse_u64_opt(argv[i], "--poll-us", &poll_us, &bad) ||
                  parse_u64_opt(argv[i], "--debounce-ms", &debounce_ms, &bad) ||
                  parse_u64_opt(argv[i], "--duration-s", &duration_s, &bad) ||
                  parse_u64_opt(argv[i], "--range-ms", &range_ms, &bad) ||
                  parse_u64_opt(argv[i], "--alert-cm", &alert_cm, &bad) ||
-                 parse_u64_opt(argv[i], "--pir-pin", &pir_pin, &bad)) {
+                 parse_u64_opt(argv[i], "--pir-pin", &pir_pin, &bad) ||
+                 parse_u64_opt(argv[i], "--min-cm", &min_cm, &bad) ||
+                 parse_u64_opt(argv[i], "--confirm", &confirm, &bad) ||
+                 parse_u64_opt(argv[i], "--cooldown-s", &cooldown_s, &bad) ||
+                 parse_u64_opt(argv[i], "--clip-s", &clip_s, &bad)) {
             if (bad) {
                 fprintf(stderr, "invalid number in %s\n", argv[i]);
                 return 2;
@@ -154,6 +202,19 @@ int main(int argc, char **argv)
         fprintf(stderr, "--range-ms must be >= %llu (HC-SR04 cycle time)\n",
                 HCSR04_MIN_INTERVAL_NS / 1000000);
         return 2;
+    }
+
+    if (investigate) {
+        if (cfg.range == RANGE_OFF || alert_cm == 0) {
+            fprintf(stderr, "--investigate needs ranging (--range=motion|always) and --alert-cm > 0\n");
+            return 2;
+        }
+        if (min_cm > alert_cm || confirm == 0 || confirm > 50 || clip_s == 0 || clip_s > 60 ||
+            cooldown_s > 86400) {
+            fprintf(stderr, "--investigate: need min-cm <= alert-cm, confirm 1-50, clip-s 1-60, "
+                            "cooldown-s <= 86400\n");
+            return 2;
+        }
     }
 
     if (do_probe)
@@ -188,6 +249,45 @@ int main(int argc, char **argv)
     }
 
     mono_clock clk = mono_clock_real();
+
+    static inv_session ic; /* static: large, and lives for the whole run */
+    char worker_buf[512];
+    if (investigate) {
+        if (!worker) {
+            default_worker(worker_buf, sizeof worker_buf);
+            worker = worker_buf;
+        }
+        inv_params ip;
+        inv_params_default(&ip);
+        ip.min_cm = (double)min_cm;
+        ip.alert_cm = (double)alert_cm;
+        ip.confirm = (unsigned)confirm;
+        ip.cooldown_ns = cooldown_s * 1000000000ULL;
+        ensure_parent_dir(inv_out);
+        if (mkdir(DEFAULT_INV_LOG_DIR, 0755) < 0 && errno != EEXIST)
+            perror(DEFAULT_INV_LOG_DIR);
+        inv_runner_config rc = {
+            .worker = worker,
+            .out_csv = inv_out,
+            .log_dir = DEFAULT_INV_LOG_DIR,
+            .clip_s = (unsigned)clip_s,
+            .timeout_ns = (clip_s + 60) * 1000000000ULL,
+            .grace_ns = 3000000000ULL,
+            .clk = &clk,
+        };
+        if (inv_session_open(&ic, &ip, &rc) < 0) {
+            perror(inv_out);
+            b->close(b);
+            csv_store_close(&store);
+            return 1;
+        }
+        cfg.hooks = (pipeline_hooks){
+            .on_event = inv_session_on_event, .on_tick = inv_session_on_tick, .ctx = &ic};
+        fprintf(stderr,
+                "crop_guard: investigate: motion + %" PRIu64 " echo(es) in [%" PRIu64 ", %" PRIu64
+                "] cm -> %s --clip-s=%" PRIu64 "; cooldown %" PRIu64 " s; results %s\n",
+                confirm, min_cm, alert_cm, worker, clip_s, cooldown_s, inv_out);
+    }
     static const char *const range_names[] = {"off", "always", "motion"};
     fprintf(stderr, "crop_guard: mode=%s backend=%s range=%s alert_cm=%" PRIu64 " out=%s%s\n",
             pipeline_mode_name(cfg.mode), b->name, range_names[cfg.range], alert_cm, out,
@@ -200,6 +300,21 @@ int main(int argc, char **argv)
     int rc = pipeline_run(&cfg, b, &clk, &store, &stop_requested, &stats);
     uint64_t wall_us = (clk.now(clk.ctx) - t0) / 1000;
     getrusage(RUSAGE_SELF, &ru1);
+
+    if (investigate) {
+        /* Duration over: let a running investigation finish. Ctrl-C/SIGTERM:
+         * interrupt it. Either way the worker is reaped and its row written. */
+        if (inv_runner_busy(&ic.run))
+            fprintf(stderr, "crop_guard: %s running investigation %s\n",
+                    stop_requested ? "interrupting" : "waiting for", ic.run.id);
+        inv_runner_finish(&ic.run, &stop_requested);
+        inv_runner_close(&ic.run);
+        fprintf(stderr,
+                "crop_guard: investigations started=%" PRIu64 " finished=%" PRIu64
+                " spawn_errors=%" PRIu64 " write_errors=%" PRIu64 "\n",
+                ic.run.stats.started, ic.run.stats.finished, ic.run.stats.spawn_errors,
+                ic.run.stats.write_errors);
+    }
 
     b->close(b);
     csv_store_close(&store);
@@ -218,5 +333,6 @@ int main(int argc, char **argv)
             " cpu_pct=%.3f\n",
             user_us, sys_us, wall_us,
             wall_us ? 100.0 * (double)(user_us + sys_us) / (double)wall_us : 0.0);
-    return (rc == 0 && stats.store_errors == 0) ? 0 : 1;
+    bool inv_ok = !investigate || ic.run.stats.write_errors == 0;
+    return (rc == 0 && stats.store_errors == 0 && inv_ok) ? 0 : 1;
 }

@@ -79,6 +79,28 @@ Measurements only (no classifier). Only runs with actual output are recorded.
 
 Not yet run: HW-FX-2 with a real bird, the lens-covered frame.
 
+## Feature evaluation (Phase 8, slice 3)
+
+| Date       | Test      | Command (abridged) | Observed | Result |
+|------------|-----------|--------------------|----------|--------|
+| 2026-12-07 | HW-FE-1 (smoke, **proxy**, 1 run per class) | `crop_feval --labels=labels.csv` on the HW-FX-2 CSVs (`data/features/hwfx2_20261207/{knn,otsu,sauvola}.csv`); labels: run 013514 → none (10 frames), run 013827 → bird (32 frames); outputs `*_eval.csv` there | All exit 0. AUC = 1.0 for 20 (KNN), 21 (Otsu), 17 (Sauvola) of 35 features, including `mean_y`, `mean_sat` and hue columns, i.e. anything that differs between two recordings. Mask features: KNN fg_frac 0.026 → 0.257, AUC 1.0; **Otsu fg_frac 0.453 → 0.477, AUC 0.997; Sauvola fg_frac 0.150 → 0.203, AUC 1.0**. LORO: 0 folds used, 2 skipped (needs ≥ 2 runs per class) | observation. **Correction to HW-FX-2:** Otsu/Sauvola foreground does shift consistently on this pair; the earlier "do not separate" was judged by eye from the size of the shift. With one run per class, AUC cannot rank features; HW-FE-1 proper needs ≥ 3 runs per class |
+| 2026-12-07 | HW-FE-2   | a bad label (`maybe`); a truncated features row; a `--regions` CSV; a missing file | "…bad_labels.csv: line 2: label must be bird, none or skip, not "maybe"" exit 3; "…short.csv:4: 3 fields, header has 41" exit 3; "…knn_regions.csv:1: not a crop_features frame CSV …" exit 3; "…nope.csv: No such file or directory" exit 2 | pass |
+| 2026-12-07 | HW-FE-2 (valgrind) | valgrind 3.24.0 `--leak-check=full --error-exitcode=99` on the 3 evaluations, the 4 error cases above, and `test_feval` | every run: "All heap blocks were freed", "ERROR SUMMARY: 0 errors"; exit codes 0/3/3/3/2 are crop_feval's own | pass |
+| 2026-12-07 | HW-FE-1 (**proxy birds**) | Fixed camera, brighter scene (textured wall + desk). 6 × 10 s runs, interleaved: empty 034708 (used **only** as KNN background, not labelled for KNN), bird 035213 (cardinal print, centre), empty 035417, bird 035533 (second print, left), empty 035727, bird 035817 (second print, right). `crop_frames --interval-ms=500` → 21 frames each; all 126 frames viewed: bird in view in all 63 bird frames, propped up with no hands; empty frames clean, so no frame overrides. `crop_features` (KNN on 5 runs; Otsu and Sauvola on all 6), `crop_feval` with `labels.csv` (5 runs) and `labels_all6.csv`. Files: `data/features/hwfe1_20261207/` | All exits 0; 105 labelled frames (63 bird / 42 none), LORO 5 of 5 folds used (6 of 6 with all6). **Mask features (bird vs none mean; AUC; LORO bacc):** KNN fg_frac 0.55 vs 0.057, 1.0, 1.0; KNN r1_fill 1.0/1.0; KNN n_regions 0.86/**0.45**. Sauvola fg_frac 0.074 vs 0.0077, 1.0/1.0; Sauvola n_regions 1.0/0.98. **Otsu fg_frac 0.29 vs 0.34, 0.67/0.50** (fails). **AUC ≠ LORO:** KNN hue180 (AUC 1.0, LORO 0.84) and KNN r1_aspect (1.0 / 0.76) separate recordings, not classes. Global features (mean_b 67 vs 107, hue90 0.17 vs 0.64, edge_frac 0.077 vs 0.113, dark_frac) reach LORO 1.0 too: the prints cover a large part of a plain, textured wall | observation, not detection accuracy. Confounds: every "bird" is a large flat print with dark borders and a smooth surface, so global colour/edge/dark features measure "print over wall"; only 2–3 runs per class; frames within a run are near-identical (effective n = 5 runs). Supports KNN or Sauvola fg_frac over Otsu in this scene. A real, small bird is still needed |
+| 2026-12-07 | HW-FE-1 (operator error, recorded) | first evaluation with run paths ending in `/`, so frames became `run//frame_*.ppm` | crop_feval: "0 frame(s) used … unlabelled=105", a "matched no frame" warning per label line, exit 4; re-run with clean paths as above | tool behaved as designed; paths are compared literally, so `a//b` ≠ `a/b` |
+| 2026-12-07 | HW-FE-1 follow-up | after the fix that treats `a//b` as `a/b`: `crop_features --mask=sauvola` on 5 frames, 4 of them given as `run//frame_*.ppm`, then `crop_feval --labels=hwfe1/labels.csv`; also the 3 HW-FE-1 evaluations again | "5 frame(s) used: bird=2 none=3 … unlabelled=0"; the `/` and `//` frames of run 035417 counted as one run (none=2); exit 0. The 3 HW-FE-1 eval CSVs are byte-identical to before. valgrind: all heap blocks freed, 0 errors | pass |
+
+Not yet run: HW-FE-1 with a real bird.
+
+## Integrated system (integration slice 1)
+
+| Date       | Test      | Command (abridged) | Observed | Result |
+|------------|-----------|--------------------|----------|--------|
+| 2026-12-07 | HW-INT-2 (**proxy bird** in view) | `./build/crop_investigate` (defaults: 3 s clip, 500 ms frames, Sauvola rule) | record ok after 5617 ms (1 438 772 B); 6 frames after 8126 ms; fg_frac 0.0771–0.0793 in all 6; verdict **bird** (6/6 ≥ 0.04) after 8755 ms; exit 0. Frame viewed: the printed catbird from HW-FE-1 on the desk | pass (correct on a proxy; not evidence for real birds) |
+| 2026-12-07 | HW-INT-3 (idle) | `crop_guard --probe`; `crop_guard --investigate --duration-s=8` with nobody moving | probe PIR=0 ECHO=0; worker path resolved to `build/crop_investigate`; 0 PIR edges, 0 ranges, 0 investigations; results file has header only; exit 0 | pass (startup and idle only) |
+
+Not yet run: HW-INT-1, the motion scenarios of HW-INT-3, HW-INT-4 and HW-INT-5 (all need a person moving in front of the PIR).
+
 ## Notes
 
 - **Stimulus spacing bug (found on hardware, fixed):** the first version

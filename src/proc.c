@@ -115,6 +115,22 @@ static void decode_status(int st, proc_outcome *out)
     }
 }
 
+int proc_poll(pid_t pid, proc_outcome *out)
+{
+    *out = (proc_outcome){0};
+    int st;
+    pid_t r;
+    do
+        r = waitpid(pid, &st, WNOHANG);
+    while (r < 0 && errno == EINTR);
+    if (r < 0)
+        return -1;
+    if (r == 0)
+        return 0;
+    decode_status(st, out);
+    return 1;
+}
+
 int proc_wait(pid_t pid, uint64_t deadline_ns, uint64_t grace_ns,
               volatile sig_atomic_t *stop, proc_outcome *out)
 {

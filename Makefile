@@ -13,7 +13,8 @@ BUILD := build
 # Core: logic, storage, clock, and the pipeline. None of it reaches a GPIO
 # backend except through a gpio_backend passed in. Software-only tests link only these.
 LOGIC_SRCS := src/hcsr04.c src/pir.c src/csv.c src/metrics.c src/csv_store.c \
-              src/mono_clock.c src/pipeline.c src/latency_match.c
+              src/mono_clock.c src/pipeline.c src/latency_match.c \
+              src/investigate.c src/classify.c
 # Scripted GPIO backend for mocked-hardware tests.
 MOCK_SRCS  := src/gpio_mock.c
 # Real-hardware backend (needs libgpiod-dev).
@@ -28,6 +29,15 @@ FRAMES_SRCS := src/frames.c src/frames_run.c
 # no image libraries, no classifier. (Named imgfeat.* because src/features.h
 # would shadow glibc's <features.h> under -Isrc.)
 IMGFEAT_SRCS := src/imgfeat.c
+# Feature evaluation against hand labels (Phase 8, slice 3): pure C + libm.
+FEVAL_SRCS := src/feval.c
+# Integration (slice 1): crop_guard --investigate supervises crop_investigate,
+# which records (camera_run), extracts frames (frames_run), computes Sauvola
+# features (imgfeat) and applies the provisional rule (classify).
+INV_RUN_OBJS := $(BUILD)/investigator.o $(BUILD)/proc.o
+WORKER_OBJS  := $(BUILD)/investigate_main.o $(CAM_SRCS:src/%.c=$(BUILD)/%.o) \
+                $(FRAMES_SRCS:src/%.c=$(BUILD)/%.o) $(BUILD)/imgfeat.o $(BUILD)/classify.o \
+                $(BUILD)/mono_clock.o
 
 LOGIC_OBJS := $(LOGIC_SRCS:src/%.c=$(BUILD)/%.o)
 MOCK_OBJS  := $(MOCK_SRCS:src/%.c=$(BUILD)/%.o)
@@ -42,7 +52,8 @@ MOCK_TESTS := $(patsubst tests/mock/%.c,$(BUILD)/tests/mock/%,$(wildcard tests/m
 
 .PHONY: all tools test test-unit test-mock check-flags bench transcripts clean
 
-all: $(BUILD)/crop_guard $(BUILD)/crop_cam $(BUILD)/crop_frames $(BUILD)/crop_features tools
+all: $(BUILD)/crop_guard $(BUILD)/crop_cam $(BUILD)/crop_frames $(BUILD)/crop_features $(BUILD)/crop_feval \
+     $(BUILD)/crop_investigate tools
 
 # Latency benchmark tools (Phase 5); see tools/bench.sh.
 tools: $(BUILD)/tools/stimulus $(BUILD)/tools/analyze
@@ -55,8 +66,11 @@ $(BUILD)/tools/analyze: tools/analyze.c $(LOGIC_OBJS) $(wildcard src/*.h)
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(ALL_CFLAGS) -o $@ $< $(LOGIC_OBJS)
 
-$(BUILD)/crop_guard: $(BUILD)/main.o $(LOGIC_OBJS) $(MOCK_OBJS) $(HW_OBJS)
+$(BUILD)/crop_guard: $(BUILD)/main.o $(LOGIC_OBJS) $(MOCK_OBJS) $(HW_OBJS) $(INV_RUN_OBJS)
 	$(CC) $(ALL_CFLAGS) -o $@ $^ $(LDLIBS_HW)
+
+$(BUILD)/crop_investigate: $(WORKER_OBJS)
+	$(CC) $(ALL_CFLAGS) -o $@ $^ -lm
 
 $(BUILD)/crop_cam: $(BUILD)/cam_main.o $(CAM_OBJS)
 	$(CC) $(ALL_CFLAGS) -o $@ $^
@@ -65,6 +79,9 @@ $(BUILD)/crop_frames: $(BUILD)/frames_main.o $(FRAMES_OBJS)
 	$(CC) $(ALL_CFLAGS) -o $@ $^
 
 $(BUILD)/crop_features: $(BUILD)/imgfeat_main.o $(BUILD)/imgfeat.o
+	$(CC) $(ALL_CFLAGS) -o $@ $^ -lm
+
+$(BUILD)/crop_feval: $(BUILD)/feval_main.o $(BUILD)/feval.o
 	$(CC) $(ALL_CFLAGS) -o $@ $^ -lm
 
 $(BUILD)/%.o: src/%.c $(wildcard src/*.h) | $(BUILD)
@@ -115,6 +132,22 @@ $(BUILD)/tests/mock/test_frames_proc: tests/mock/test_frames_proc.c $(FRAMES_OBJ
 $(BUILD)/tests/unit/test_imgfeat: tests/unit/test_imgfeat.c $(BUILD)/imgfeat.o $(TEST_HDRS)
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(ALL_CFLAGS) -o $@ $< $(BUILD)/imgfeat.o -lm
+
+# Feature-evaluation tests (Phase 8, slice 3): synthetic labels and samples.
+$(BUILD)/tests/unit/test_feval: tests/unit/test_feval.c $(BUILD)/feval.o $(TEST_HDRS)
+	@mkdir -p $(dir $@)
+	$(CC) $(CPPFLAGS) $(ALL_CFLAGS) -o $@ $< $(BUILD)/feval.o -lm
+
+# Integration (slice 1): the real pipeline + runner over the mock GPIO, with a
+# fake worker (tests/mock/fakes/fake_investigate.c) instead of crop_investigate.
+$(BUILD)/tests/mock/fakes/fake_investigate: tests/mock/fakes/fake_investigate.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CPPFLAGS) $(ALL_CFLAGS) -o $@ $<
+
+$(BUILD)/tests/mock/test_investigation: tests/mock/test_investigation.c $(LOGIC_OBJS) \
+		$(MOCK_OBJS) $(INV_RUN_OBJS) $(BUILD)/tests/mock/fakes/fake_investigate $(TEST_HDRS)
+	@mkdir -p $(dir $@)
+	$(CC) $(CPPFLAGS) $(ALL_CFLAGS) -o $@ $< $(LOGIC_OBJS) $(MOCK_OBJS) $(INV_RUN_OBJS)
 
 test: test-unit test-mock
 
