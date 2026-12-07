@@ -199,13 +199,13 @@ Also run valgrind as in HW-FX-5.
 
 `crop_guard --investigate` (see `docs/integration.md`). Use `--out=` and `--inv-out=` to keep each test's files apart.
 
-**HW-INT-1: PIR check.** `./build/crop_guard --duration-s=20 --range=off --out=<f>` while waving in front of the PIR.
+**HW-INV-1: PIR check.** `./build/crop_guard --duration-s=20 --range=off --out=<f>` while waving in front of the PIR.
 Pass if: `motion_start`/`motion_end` rows appear. The last PIR entry in RESULTS is user-reported only.
 
-**HW-INT-2: worker alone.** `./build/crop_investigate` with the empty scene, then with the (proxy) bird.
+**HW-INV-2: worker alone.** `./build/crop_investigate` with the empty scene, then with the (proxy) bird.
 Record: the verdict, `fg_frac` per frame, and the stage times (record, frames, verdict).
 
-**HW-INT-3: integrated scenarios** (`./build/crop_guard --investigate --duration-s=120 ...`):
+**HW-INV-3: integrated scenarios** (`./build/crop_guard --investigate --duration-s=120 ...`):
 
 | Scenario | Expect |
 |---|---|
@@ -214,8 +214,8 @@ Record: the verdict, `fg_frac` per frame, and the stage times (record, frames, v
 | A second approach within `--cooldown-s` | no second investigation |
 | Hand or other object close, no bird | 1 investigation; record the verdict honestly (a false positive is expected) |
 
-**HW-INT-4: faults.**
+**HW-INV-4: faults.**
 - `--worker=/nonexistent`, then trigger: `spawn_error` row.
 - Ctrl-C during an investigation: `interrupted` row, and `pgrep -a 'rpicam|ffmpeg|crop_investigate'` empty afterwards.
 
-**HW-INT-5: latency.** For each investigation, look at `spawn_latency_ms`, the worker log's recording start, and the clip's first frame.
+**HW-INV-5: latency.** For each investigation, look at `spawn_latency_ms`, the worker log's recording start, and the clip's first frame.
