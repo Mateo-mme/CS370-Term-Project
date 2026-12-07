@@ -336,7 +336,16 @@ void inv_session_on_event(void *ctx, const event_record *r)
 {
     inv_session *s = ctx;
     inv_trigger t;
-    if (inv_on_event(&s->pol, r, &t) && inv_runner_start(&s->run, &t) != 0)
+    if (!inv_on_event(&s->pol, r, &t))
+        return;
+    if (s->suspended && s->suspended(s->suspend_ctx)) {
+        s->skipped++;
+        if (s->on_skip)
+            s->on_skip(s->suspend_ctx, &t);
+        inv_on_done(&s->pol, r->t_mono_ns);
+        return;
+    }
+    if (inv_runner_start(&s->run, &t) != 0)
         inv_on_done(&s->pol, pnow(&s->run)); /* already recorded as spawn_error */
 }
 

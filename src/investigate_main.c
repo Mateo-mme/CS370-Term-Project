@@ -19,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #define MAX_FRAMES 64
 
@@ -41,7 +42,10 @@ static void usage(const char *prog)
             "  --video-dir=DIR   recordings (default data/video)\n"
             "  --frames-dir=DIR  extracted frames (default data/frames)\n"
             "  --vid-bin=PATH    recorder (default rpicam-vid)\n"
-            "  --ffmpeg-bin=PATH frame extractor (default ffmpeg)\n",
+            "  --ffmpeg-bin=PATH frame extractor (default ffmpeg)\n"
+            "  --frames=keep|delete  after a successful classification, keep the\n"
+            "                    extracted frames (default) or delete them (the\n"
+            "                    video is always kept; frames can be re-extracted)\n",
             prog);
 }
 
@@ -119,6 +123,7 @@ int main(int argc, char **argv)
     unsigned long clip_s = 3, interval_ms = 500;
     const char *video_dir = "data/video", *frames_dir = "data/frames";
     const char *vid_bin = NULL, *ffmpeg_bin = NULL;
+    bool delete_frames = false;
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
         bool bad = false;
@@ -136,6 +141,10 @@ int main(int argc, char **argv)
             vid_bin = a + 10;
         } else if (strncmp(a, "--ffmpeg-bin=", 13) == 0 && a[13]) {
             ffmpeg_bin = a + 13;
+        } else if (strcmp(a, "--frames=keep") == 0) {
+            delete_frames = false;
+        } else if (strcmp(a, "--frames=delete") == 0) {
+            delete_frames = true;
         } else {
             usage(argv[0]);
             return finish(EXIT_ARGS, "args_error", NULL, NULL, NULL, NULL);
@@ -212,8 +221,21 @@ int main(int argc, char **argv)
             fprintf(stderr, "crop_investigate:   %s: %s\n", paths[i], fx_status_str(s));
         }
     }
-    for (size_t i = 0; i < n; i++)
+    /* Frames are only deleted once they have been classified; after an error
+     * they stay for diagnosis. Only the frame_*.ppm files listed above. */
+    bool deleting = delete_frames && !stop_requested && ok > 0;
+    size_t deleted = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (deleting && unlink(paths[i]) == 0)
+            deleted++;
         free(paths[i]);
+    }
+    bool dir_removed = false;
+    if (deleting) {
+        dir_removed = deleted == n && rmdir(fr.run_dir) == 0;
+        fprintf(stderr, "crop_investigate: frames_deleted=%zu of %zu, dir %s\n", deleted, n,
+                dir_removed ? "removed" : "kept");
+    }
     if (stop_requested)
         return finish(EXIT_INTERRUPTED, "interrupted", NULL, NULL, cr.path, fr.run_dir);
     if (ok == 0)
@@ -228,5 +250,5 @@ int main(int argc, char **argv)
     cls_rule_name(rule, sizeof rule, &cp);
     fprintf(stderr, "crop_investigate: verdict %s (%zu of %zu frames fg >= %g) after %.0f ms\n",
             cls_verdict_str(c.verdict), c.n_fg, c.n, cp.fg_min, ms_since(&t0));
-    return finish(0, "ok", &c, rule, cr.path, fr.run_dir);
+    return finish(0, "ok", &c, rule, cr.path, dir_removed ? NULL : fr.run_dir);
 }

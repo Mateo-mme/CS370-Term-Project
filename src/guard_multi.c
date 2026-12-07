@@ -131,6 +131,27 @@ static void write_pid_file(const rt *r)
         unlink(tmp);
 }
 
+static void put_child(runlog_line *ln, const sup_child *c)
+{
+    char key[40];
+    snprintf(key, sizeof key, "proc_%s", c->name);
+    runlog_str(ln, key, c->up ? "up" : c->running ? "starting" : "down");
+    snprintf(key, sizeof key, "pid_%s", c->name);
+    runlog_i64(ln, key, c->running ? (int64_t)c->pid : 0);
+    snprintf(key, sizeof key, "restarts_%s", c->name);
+    runlog_u64(ln, key, c->downs);
+}
+
+void multi_put_liveness(const multi_state *ms, bool with_hc, runlog_line *ln)
+{
+    runlog_str(ln, "proc_crop_guard", "up");
+    runlog_i64(ln, "pid_crop_guard", (int64_t)getpid());
+    put_child(ln, &ms->pir);
+    if (with_hc)
+        put_child(ln, &ms->hc);
+    runlog_str(ln, "mode", ms->mode_known ? inv_mode_name(ms->mode) : "starting");
+}
+
 static void on_change(void *ctx, sup_child *c, sup_change what, uint64_t now)
 {
     rt *r = ctx;

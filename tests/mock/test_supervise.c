@@ -244,7 +244,17 @@ typedef struct {
     pipeline_stats st;
     multi_state ms;
     hook_counts h;
+    bool        with_hc;
 } multi_result;
+
+/* Heartbeat liveness, as main.c wires it (slice 4). */
+static void hb_liveness(void *ctx, runlog_line *ln)
+{
+    multi_result *r = ctx;
+    multi_put_liveness(&r->ms, r->with_hc, ln);
+}
+
+static uint64_t hb_every_ms; /* 0 = monitor default (no heartbeats in a test) */
 
 static void run_multi_mon(multi_result *res, const char *pir_mode, const char *hc_mode,
                           range_policy range, uint64_t duration_ms, volatile sig_atomic_t *stop,
@@ -271,8 +281,13 @@ static void run_multi_mon(multi_result *res, const char *pir_mode, const char *h
         mon_params mp;
         mon_params_default(&mp);
         mp.fault_echoes = 3;
+        if (hb_every_ms)
+            mp.heartbeat_ns = hb_every_ms * MS;
         mon_counts none = {0};
         mon_init(&mon, &mp, &log, &clk, &none, clk.now(clk.ctx));
+        res->with_hc = range != RANGE_OFF;
+        mon.hb_extra = hb_liveness;
+        mon.hb_extra_ctx = res;
         res->h.mon = &mon;
     }
     multi_config cfg = {
@@ -373,6 +388,54 @@ static void test_multi_pir_crash_recovers(void)
     free_multi(&r);
 }
 
+/* Every heartbeat says which processes are alive: the PIR process crashes at
+ * ~400 ms and is restarted 300 ms later. */
+static void test_multi_liveness(void)
+{
+    multi_result r;
+    hb_every_ms = 100;
+    run_multi_mon(&r, "crash_once", "emit", RANGE_ON_MOTION, 2000, NULL, true);
+    hb_every_ms = 0;
+    const char *L = r.log_text;
+    int hbs = L ? count(L, "event=heartbeat") : 0;
+    CHECK(hbs >= 12);
+    CHECK(count(L, " proc_crop_guard=up pid_crop_guard=") == hbs);
+    CHECK(count(L, " proc_hcsr04=up ") == hbs && count(L, " restarts_hcsr04=0 ") == hbs);
+    CHECK(count(L, " proc_pir=down pid_pir=0 restarts_pir=1 ") >= 1);
+    CHECK(count(L, " restarts_hcsr04=0 mode=distance_only") >= 1);
+    CHECK(count(L, " proc_pir=up pid_pir=") >= 2 && count(L, " restarts_pir=1 ") > 2);
+    CHECK(count(L, " restarts_hcsr04=0 mode=both") >= 2);
+    /* restarted, not yet "hello": a pid but not up */
+    CHECK(count(L, " proc_pir=starting pid_pir=0 ") == 0);
+    /* down only between the exit and the restart */
+    const char *d = strstr(L, " proc_pir=down");
+    const char *e = strstr(L, "event=process_exit name=pir");
+    const char *u = e ? strstr(e, "event=process_up name=pir") : NULL;
+    CHECK(d && e && u && e < d && d < u);
+    CHECK(u && strstr(u, " proc_pir=down") == NULL);
+    free_multi(&r);
+
+    /* A PIR process that never says hello: it exists (pid) but is not up,
+     * until the supervisor gives up on it (no_hello). */
+    hb_every_ms = 100;
+    run_multi_mon(&r, "silent", "emit", RANGE_ON_MOTION, 1200, NULL, true);
+    hb_every_ms = 0;
+    L = r.log_text;
+    CHECK(L && count(L, " proc_pir=starting pid_pir=") >= 2);
+    CHECK(count(L, " proc_pir=starting pid_pir=0 ") == 0 && count(L, " proc_pir=up ") == 0);
+    CHECK(count(L, " mode=starting") >= 1); /* before the startup grace ends */
+    free_multi(&r);
+
+    /* --range=off: no hcsr04 process, so no hcsr04 fields. */
+    hb_every_ms = 100;
+    run_multi_mon(&r, "emit", "emit", RANGE_OFF, 500, NULL, true);
+    hb_every_ms = 0;
+    L = r.log_text;
+    CHECK(L && count(L, "event=heartbeat") >= 3 && count(L, "proc_hcsr04") == 0 &&
+          count(L, " proc_pir=up ") == count(L, "event=heartbeat"));
+    free_multi(&r);
+}
+
 static void test_multi_pir_never_up(void)
 {
     /* PIR line busy all run: after the startup grace (300 ms), distance-only,
@@ -454,6 +517,7 @@ static void test_multi_stop_flag(void)
 
 int main(void)
 {
+    test_multi_liveness();
     test_backoff();
     test_child_emit_and_stop();
     test_child_crash_backoff();

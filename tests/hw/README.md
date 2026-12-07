@@ -264,3 +264,38 @@ Pass if:
 
 **HW-SUP-4: single-process path unchanged.** `COUNT=200 IDLE_S=5 CONFIGS="irq poll:1000" tools/bench.sh` (needs the GPIO5→GPIO6 jumper; `bench.sh` now passes `--arch=single`).
 Pass if the latency and CPU are in line with the earlier benchmark results in this file.
+
+## Soak preparation and the 48-hour run (slice 4)
+
+See `docs/soak.md`. Runs are systemd user units, started with `tools/soak.sh`. Each run gets its own `data/soak/NAME/`. Record the preflight output and the full `check` output in `RESULTS.md`.
+
+**HW-SOAK-0: 20-minute validation** (the brief says one hour; shortened to 20 minutes by the user). Print in place; HC-SR04 and PIR connected.
+1. `tools/soak.sh preflight`. It must end with `preflight: PASS`. Note the Wi-Fi state it prints.
+2. `tools/soak.sh start val20 --heartbeat-s=120`.
+3. About 2 min in: wave once (investigation before the faults). `tools/soak.sh status val20` should show rows and a heartbeat.
+4. About 5 min: `tools/soak.sh inject val20 pir`. About 8 min: `tools/soak.sh inject val20 hcsr04`.
+5. About 11 min: unplug the HC-SR04 ECHO wire (at the divider). Wave while it is unplugged (a `trigger=motion_only` investigation is expected). Reconnect after about 60 s, then wave once more so ranging can show the recovery.
+6. About 16 min: wave once after the cooldown (investigation after the faults).
+7. At 20 min or later: `tools/soak.sh stop val20`, then `tools/soak.sh check val20 --min-duration-s=1200`.
+
+Pass if `check` prints `result: PASS`. That means:
+- duration ≥ 1200 s;
+- the shutdown line is the last line;
+- events are stored with 0 store errors;
+- heartbeats are about every 120 s;
+- resources rows exist for crop_guard, pir and hcsr04;
+- the faults line shows 2 process_exit / 2 back up and ≥ 1 hcsr04 sensor_fault / recovered;
+- the storage projection is within limits.
+
+Also note `du -sh data/soak/val20 data/video` before and after. Only after HW-SOAK-0 passes, start HW-SOAK-48.
+
+**HW-SOAK-48: official 48-hour run.** The graded log must show a timestamped startup, a heartbeat at least hourly with process liveness, RSS and cumulative counts, at least one injected fault (a sensor unplugged for 10 minutes, or `kill -9` of a sensor process) with detection, degradation and recovery, and an orderly end.
+
+1. Do not run `make` or reboot during the run (a rebuilt binary would be used by the next sensor restart). Keep the Pi on mains power.
+2. `tools/soak.sh preflight` (must PASS), then `tools/soak.sh start soak48 --duration-s=176400 --heartbeat-s=1800`: 49 h (a margin over 48 h), a heartbeat every 30 min, resources every 60 s.
+3. Injected faults, with their times written down:
+   - `tools/soak.sh inject soak48 pir`, and later `tools/soak.sh inject soak48 hcsr04` (`kill -9`; detected without any motion): expect `process_exit … signal:9` → `degraded` → `process_up` → `restored`.
+   - **Unplug the HC-SR04 ECHO wire for 10 minutes.** Ranging only runs during PIR motion, so wave at the PIR right after unplugging (expect `sensor_fault sensor=hcsr04 reason=no_echo` → `degraded mode=motion_only`), and again right after plugging it back in (expect `sensor_recovered down_s≈600` → `restored`). Without the waves, nothing is detected or recovered.
+4. `tools/soak.sh status soak48` occasionally; do not stop it. It ends by itself with `shutdown reason=duration`.
+5. `tools/soak.sh check soak48 --min-duration-s=172800`, then `tools/soak.sh evidence soak48 --min-duration-s=172800`. Keep `data/soak/soak48/` (system.log is the deliverable; evidence.txt is the extract).
+

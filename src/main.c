@@ -70,6 +70,8 @@ static void usage(const char *prog)
             "                      worker logs go to " DEFAULT_INV_LOG_DIR "/\n"
             "  --worker=PATH       worker program (default: crop_investigate next to\n"
             "                      this program)\n"
+            "  --frames=keep|delete  keep the extracted frames after classification\n"
+            "                      (default) or delete them (the video is kept)\n"
             "system log (always on):\n"
             "  --log=PATH          startup, heartbeat, investigations, sensor faults and\n"
             "                      recoveries, errors, shutdown (default " DEFAULT_LOG ")\n"
@@ -77,6 +79,9 @@ static void usage(const char *prog)
             "  --fault-echoes=N    HC-SR04 fault after N readings in a row without a\n"
             "                      valid echo (default 10)\n"
             "  --pir-stuck-s=N     PIR fault if motion is held N s (default 600)\n"
+            "  --data-dir=PATH     file system watched for free space (default data)\n"
+            "  --min-free-mb=N     below N MiB free: storage_low fault, investigations\n"
+            "                      skipped until space is back (default 1024; 0 = off)\n"
             "processes and resources:\n"
             "  --arch=multi|single multi (default): the PIR and the HC-SR04 run in their own\n"
             "                      supervised processes (crop_sensor), restarted with backoff\n"
@@ -182,10 +187,8 @@ static void app_on_event(void *ctx, const event_record *r)
 static void app_on_tick(void *ctx, uint64_t now_ns)
 {
     app_ctx *a = ctx;
-    mon_on_tick(a->mon, now_ns);
-    mon_on_store_stats(a->mon, a->stats->events, a->stats->store_errors, now_ns);
-    if (a->inv)
-        inv_session_on_tick(a->inv, now_ns);
+    /* Resources first, so a heartbeat due on the same tick reports the fresh
+     * sample (rss_age_s_* = 0) rather than the previous one. */
     if (a->res) {
         if (a->inv && inv_runner_busy(&a->inv->run))
             resmon_track(a->res, "worker", a->inv->run.pid);
@@ -195,6 +198,48 @@ static void app_on_tick(void *ctx, uint64_t now_ns)
         a->clk->wall(a->clk->ctx, &w);
         resmon_poll(a->res, now_ns, w, false);
     }
+    mon_on_tick(a->mon, now_ns);
+    mon_on_store_stats(a->mon, a->stats->events, a->stats->store_errors, now_ns);
+    if (a->inv)
+        inv_session_on_tick(a->inv, now_ns);
+}
+
+/* Investigations pause while the disk is nearly full (monitor's disk fault). */
+static bool inv_suspended(void *ctx)
+{
+    return mon_disk_low(ctx);
+}
+
+static void inv_skipped(void *ctx, const inv_trigger *t)
+{
+    monitor *m = ctx;
+    runlog_line ln;
+    struct timespec w;
+    m->clk->wall(m->clk->ctx, &w);
+    runlog_begin(&ln, w, "warn", "investigation_skipped");
+    runlog_str(&ln, "reason", "storage_low");
+    runlog_str(&ln, "trigger", inv_mode_name(t->mode));
+    if (t->distance_cm >= 0)
+        runlog_dbl(&ln, "distance_cm", t->distance_cm, 2);
+    runlog_u64(&ln, "free_mb", m->disk_free_mb);
+    runlog_commit(m->log, &ln);
+}
+
+/* Process liveness in each heartbeat (slice 4). */
+static multi_state ms; /* the multi-process runtime's state (--arch=multi) */
+static bool hb_with_hc;
+
+static void hb_liveness_multi(void *ctx, runlog_line *ln)
+{
+    (void)ctx;
+    multi_put_liveness(&ms, hb_with_hc, ln);
+}
+
+static void hb_liveness_single(void *ctx, runlog_line *ln)
+{
+    (void)ctx;
+    runlog_str(ln, "proc_crop_guard", "up");
+    runlog_i64(ln, "pid_crop_guard", (int64_t)getpid());
 }
 
 static void on_inv_done(void *ctx, const inv_row *row, bool stored)
@@ -260,6 +305,9 @@ int main(int argc, char **argv)
     const char *res_path = DEFAULT_RESOURCES, *pid_file = DEFAULT_PID_FILE, *sensor_bin = NULL;
     bool multi = true;
     uint64_t resource_s = 60;
+    const char *data_dir = "data";
+    uint64_t min_free_mb = 1024;
+    bool delete_frames = false;
     uint64_t heartbeat_s = 3600, fault_echoes = 10, pir_stuck_s = 600;
     pipeline_config cfg = {.mode = PIPE_IRQ, .range = RANGE_ON_MOTION, .print_events = true};
 
@@ -291,6 +339,12 @@ int main(int argc, char **argv)
             worker = argv[i] + 9;
         else if (strncmp(argv[i], "--log=", 6) == 0 && argv[i][6])
             log_path = argv[i] + 6;
+        else if (strcmp(argv[i], "--frames=keep") == 0)
+            delete_frames = false;
+        else if (strcmp(argv[i], "--frames=delete") == 0)
+            delete_frames = true;
+        else if (strncmp(argv[i], "--data-dir=", 11) == 0 && argv[i][11])
+            data_dir = argv[i] + 11;
         else if (strcmp(argv[i], "--arch=multi") == 0)
             multi = true;
         else if (strcmp(argv[i], "--arch=single") == 0)
@@ -314,7 +368,8 @@ int main(int argc, char **argv)
                  parse_u64_opt(argv[i], "--heartbeat-s", &heartbeat_s, &bad) ||
                  parse_u64_opt(argv[i], "--fault-echoes", &fault_echoes, &bad) ||
                  parse_u64_opt(argv[i], "--pir-stuck-s", &pir_stuck_s, &bad) ||
-                 parse_u64_opt(argv[i], "--resource-s", &resource_s, &bad)) {
+                 parse_u64_opt(argv[i], "--resource-s", &resource_s, &bad) ||
+                 parse_u64_opt(argv[i], "--min-free-mb", &min_free_mb, &bad)) {
             if (bad) {
                 fprintf(stderr, "invalid number in %s\n", argv[i]);
                 return 2;
@@ -421,7 +476,13 @@ int main(int argc, char **argv)
     mp.heartbeat_ns = heartbeat_s * 1000000000ULL;
     mp.fault_echoes = (unsigned)fault_echoes;
     mp.pir_stuck_ns = pir_stuck_s * 1000000000ULL;
+    if (min_free_mb > 0) {
+        mp.disk_dir = data_dir;
+        mp.min_free_mb = min_free_mb;
+    }
     mon_init(&mon, &mp, &slog, &clk, &restored, clk.now(clk.ctx));
+    hb_with_hc = cfg.range != RANGE_OFF;
+    mon.hb_extra = multi ? hb_liveness_multi : hb_liveness_single;
 
     pipeline_stats stats = {0};
     static resmon res;
@@ -465,6 +526,7 @@ int main(int argc, char **argv)
             .clk = &clk,
             .on_done = on_inv_done,
             .on_done_ctx = &mon,
+            .extra_args = {delete_frames ? "--frames=delete" : "--frames=keep", NULL},
         };
         int orc = inv_session_open(&ic, &ip, &rc);
         if (orc != 0) {
@@ -484,6 +546,9 @@ int main(int argc, char **argv)
             return log_shutdown(&slog, &clk, "error", NULL, &mon);
         }
         app.inv = &ic;
+        ic.suspended = inv_suspended;
+        ic.on_skip = inv_skipped;
+        ic.suspend_ctx = &mon;
         fprintf(stderr,
                 "crop_guard: investigate: motion + %" PRIu64 " echo(es) in [%" PRIu64 ", %" PRIu64
                 "] cm -> %s --clip-s=%" PRIu64 "; cooldown %" PRIu64 " s; results %s\n",
@@ -516,6 +581,14 @@ int main(int argc, char **argv)
         if (multi)
             runlog_str(&ln, "sensor_bin", sensor_bin);
         runlog_u64(&ln, "resource_s", resource_s);
+        if (mp.disk_dir) {
+            runlog_str(&ln, "data_dir", data_dir);
+            if (mon.disk_known)
+                runlog_u64(&ln, "disk_free_mb", mon.disk_free_mb);
+            else
+                runlog_str(&ln, "disk_free_mb", "unknown");
+            runlog_u64(&ln, "min_free_mb", min_free_mb);
+        }
         runlog_str(&ln, "range", range_names[cfg.range]);
         runlog_u64(&ln, "alert_cm", alert_cm);
         runlog_str(&ln, "investigate", investigate ? "yes" : "no");
@@ -524,6 +597,7 @@ int main(int argc, char **argv)
             runlog_u64(&ln, "confirm", confirm);
             runlog_u64(&ln, "cooldown_s", cooldown_s);
             runlog_u64(&ln, "next_event_id", ic.run.next_event_id);
+            runlog_str(&ln, "frames", delete_frames ? "delete" : "keep");
             runlog_str(&ln, "inv_out", inv_out);
         }
         runlog_u64(&ln, "duration_s", duration_s);
@@ -563,7 +637,6 @@ int main(int argc, char **argv)
             .mon = &mon,
             .inv = app.inv,
         };
-        static multi_state ms;
         rc = multi_run(&mc, &md, &stop_requested, &stats, &ms);
         if (ms.bad_lines || ms.foreign_events) {
             runlog_line ln;

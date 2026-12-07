@@ -9,11 +9,13 @@
  *   crash        - die from SIGKILL
  *   hang         - wait for SIGINT, then exit 255
  *   hang_hard    - ignore SIGINT (needs SIGKILL)
+ *   badppm       - like ok, but every frame is an unreadable PPM
  *
  * It opens the input read-only and checks that the "-n" and "file:" safety
  * options are present. */
 #include <fcntl.h>
 #include <signal.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -95,9 +97,12 @@ int main(int argc, char **argv)
             return 1;
         }
         static const char ppm[] = "P6\n2 1\n255\n\x10\x20\x30\x40\x50\x60";
-        ssize_t w = write(ofd, ppm, sizeof ppm - 1);
+        static const char bad[] = "P6\n2 1\n255\n\x10"; /* truncated pixel data */
+        bool broken = strcmp(mode, "badppm") == 0;
+        size_t len = broken ? sizeof bad - 1 : sizeof ppm - 1;
+        ssize_t w = write(ofd, broken ? bad : ppm, len);
         close(ofd);
-        if (w != (ssize_t)(sizeof ppm - 1))
+        if (w != (ssize_t)len)
             return 1;
     }
     return 0;

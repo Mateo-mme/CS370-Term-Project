@@ -81,6 +81,7 @@ static void test_defaults(void)
     mon_params_default(&p);
     CHECK(p.fault_echoes == 10 && p.pir_stuck_ns == 600 * S && p.camera_fails == 2 &&
           p.heartbeat_ns == 3600 * S);
+    CHECK(p.disk_dir == NULL && p.min_free_mb == 1024 && p.disk_check_ns == 10 * S);
 }
 
 static void test_hcsr04_fault(void)
@@ -312,8 +313,126 @@ static void test_restore_counts(void)
     unlink(path);
 }
 
+/* ---------- free-space fault (slice 4) ---------- */
+
+static uint64_t fake_free_mb;
+static int fake_free_fail;
+static unsigned fake_free_calls;
+static int fake_disk_free(const char *dir, uint64_t *mb)
+{
+    (void)dir;
+    fake_free_calls++;
+    if (fake_free_fail)
+        return -1;
+    *mb = fake_free_mb;
+    return 0;
+}
+
+static void test_disk_fault(void)
+{
+    fixture f;
+    mon_params p;
+    mon_params_default(&p);
+    p.disk_dir = "build"; /* real statvfs at init */
+    p.min_free_mb = 500;
+    p.heartbeat_ns = 60 * S;
+    setup(&f, &p, NULL);
+    CHECK(f.m.disk_known && f.m.disk_free_mb > 0); /* from the real file system */
+    f.m.disk_free = fake_disk_free;
+    fake_free_mb = 2000;
+    fake_free_calls = 0;
+    fake_free_fail = 0;
+
+    mon_on_tick(&f.m, 0); /* first tick checks at once */
+    CHECK(fake_free_calls == 1 && !mon_disk_low(&f.m) && f.m.disk_free_mb == 2000);
+    mon_on_tick(&f.m, 5 * S); /* rate limit: every 10 s */
+    CHECK(fake_free_calls == 1);
+
+    fake_free_mb = 499;
+    fake_now = 10 * S;
+    mon_on_tick(&f.m, 10 * S);
+    CHECK(fake_free_calls == 2 && mon_disk_low(&f.m));
+    fake_now = 20 * S;
+    mon_on_tick(&f.m, 20 * S); /* still low: not logged again */
+    /* Unreadable: state kept, heartbeat says unknown. */
+    fake_free_fail = 1;
+    fake_now = 60 * S;
+    mon_on_tick(&f.m, 60 * S);
+    CHECK(mon_disk_low(&f.m) && !f.m.disk_known);
+    fake_free_fail = 0;
+    fake_free_mb = 500; /* exactly the floor: enough */
+    fake_now = 70 * S;
+    mon_on_tick(&f.m, 70 * S);
+    CHECK(!mon_disk_low(&f.m));
+    fake_now = 120 * S;
+    mon_on_tick(&f.m, 120 * S);
+    char faults[64];
+    mon_active_faults(&f.m, faults, sizeof faults);
+    CHECK(strcmp(faults, "none") == 0);
+
+    char *L = contents(&f);
+    CHECK(L && count(L, "level=warn event=storage_low target=disk reason=low_free_space "
+                        "free_mb=499 min_mb=500\n") == 1);
+    CHECK(count(L, "level=info event=storage_ok target=disk down_s=60.0 free_mb=500\n") == 1);
+    CHECK(count(L, "event=heartbeat seq=1 uptime_s=60 faults=disk disk_free_mb=unknown ") == 1);
+    CHECK(count(L, "event=heartbeat seq=2 uptime_s=120 faults=none disk_free_mb=500 ") == 1);
+    CHECK(f.m.total.faults == 1);
+    free(L);
+    teardown(&f);
+
+    /* Without disk_dir: no check, no field. */
+    setup(&f, NULL, NULL);
+    f.m.disk_free = fake_disk_free;
+    fake_free_calls = 0;
+    mon_on_tick(&f.m, 3600 * S);
+    CHECK(fake_free_calls == 0 && !mon_disk_low(&f.m));
+    L = contents(&f);
+    CHECK(L && count(L, "disk_free_mb") == 0);
+    free(L);
+    teardown(&f);
+}
+
+/* Heartbeats keep a fixed schedule (slice 4): late ticks do not accumulate
+ * drift; a long stall gives one heartbeat, then a full interval. */
+static void hb_hook(void *ctx, runlog_line *ln)
+{
+    (*(int *)ctx)++;
+    runlog_str(ln, "proc_test", "up");
+}
+
+static void test_heartbeat_schedule(void)
+{
+    fixture f;
+    mon_params p;
+    mon_params_default(&p);
+    p.heartbeat_ns = 3600 * S;
+    setup(&f, &p, NULL);
+    int hook_calls = 0;
+    f.m.hb_extra = hb_hook;
+    f.m.hb_extra_ctx = &hook_calls;
+    /* Each heartbeat tick arrives 70 ms late. */
+    for (int i = 1; i <= 48; i++) {
+        uint64_t t = (uint64_t)i * 3600 * S + 70 * MS;
+        mon_on_tick(&f.m, t - 100 * MS); /* just before: nothing */
+        mon_on_tick(&f.m, t);
+    }
+    CHECK(f.m.heartbeats == 48 && hook_calls == 48);
+    CHECK(f.m.next_hb_ns == 49 * 3600 * S); /* no drift: 48 x 70 ms not added */
+    /* A stall over three intervals: one heartbeat, the next a full interval on. */
+    mon_on_tick(&f.m, 52 * 3600 * S + 5 * S);
+    CHECK(f.m.heartbeats == 49 && f.m.next_hb_ns == 53 * 3600 * S + 5 * S);
+    mon_on_tick(&f.m, 52 * 3600 * S + 6 * S);
+    CHECK(f.m.heartbeats == 49);
+    char *L = contents(&f);
+    CHECK(L && count(L, " faults=none proc_test=up ") == 49);
+    free(L);
+    teardown(&f);
+}
+
 int main(void)
 {
+    test_heartbeat_schedule();
+    test_disk_fault();
     test_defaults();
     test_hcsr04_fault();
     test_pir_stuck();

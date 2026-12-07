@@ -25,6 +25,9 @@ typedef struct {
     bool        busy_after_run; /* worker still running when the pipeline returned */
     double      run_real_ms;    /* real time spent in pipeline_run */
     char        log[512];       /* last log path */
+    uint64_t    skipped;        /* triggers not run (suspended) */
+    unsigned    on_skip_calls;
+    double      skip_cm;        /* distance of the last skipped trigger */
 } inv_run;
 
 typedef struct {
@@ -37,7 +40,23 @@ typedef struct {
     uint64_t    timeout_ns;
     uint64_t    cooldown_ns;
     bool        interrupt;      /* stop flag set before finishing */
+    bool        suspend;        /* inv_session.suspended says yes (e.g. disk low) */
+    bool        two_episodes;   /* motion 200-700 ms and 1000-1450 ms instead of 200-1200 */
+    const char *extra;          /* one extra worker argument */
 } scenario;
+
+static bool always_suspended(void *ctx)
+{
+    (void)ctx;
+    return true;
+}
+
+static void count_skip(void *ctx, const inv_trigger *t)
+{
+    inv_run *out = ctx;
+    out->on_skip_calls++;
+    out->skip_cm = t->distance_cm;
+}
 
 static double real_ms(void)
 {
@@ -80,7 +99,12 @@ static void run_scenario(const scenario *sc, inv_run *out)
         return;
     }
     gpio_mock_set_echo(b, ECHO_DELAY, sc->echo_width ? sc->echo_width : WIDTH_60CM);
-    if (sc->motion) {
+    if (sc->motion && sc->two_episodes) {
+        gpio_mock_push_edge(b, PIN_PIR, GPIO_EDGE_RISING, 200 * MS);
+        gpio_mock_push_edge(b, PIN_PIR, GPIO_EDGE_FALLING, 700 * MS);
+        gpio_mock_push_edge(b, PIN_PIR, GPIO_EDGE_RISING, 1000 * MS);
+        gpio_mock_push_edge(b, PIN_PIR, GPIO_EDGE_FALLING, 1450 * MS);
+    } else if (sc->motion) {
         gpio_mock_push_edge(b, PIN_PIR, GPIO_EDGE_RISING, 200 * MS);
         gpio_mock_push_edge(b, PIN_PIR, GPIO_EDGE_FALLING, 1200 * MS);
     }
@@ -113,10 +137,16 @@ static void run_scenario(const scenario *sc, inv_run *out)
         .timeout_ns = sc->timeout_ns ? sc->timeout_ns : 10 * 1000 * MS,
         .grace_ns = 200 * MS,
         .clk = &clk,
+        .extra_args = {sc->extra, NULL},
     };
     if (sc->hooks) {
         CHECK(inv_session_open(&s, &ip, &rc) == 0);
         cfg.hooks = (pipeline_hooks){inv_session_on_event, inv_session_on_tick, &s};
+        if (sc->suspend) {
+            s.suspended = always_suspended;
+            s.on_skip = count_skip;
+            s.suspend_ctx = out;
+        }
     }
     pipeline_stats st;
     double t0 = real_ms();
@@ -129,6 +159,7 @@ static void run_scenario(const scenario *sc, inv_run *out)
         CHECK(!inv_runner_busy(&s.run));
         inv_runner_close(&s.run);
         out->stats = s.run.stats;
+        out->skipped = s.skipped;
         snprintf(out->log, sizeof out->log, "%s", s.run.log_path);
         out->rows = read_file(out->results);
     }
@@ -316,8 +347,45 @@ static void test_hooks_do_not_change_sensor_csv(void)
     done(&without);
 }
 
+/* Disk nearly full (slice 4): the trigger is not run, no row, the sensors go
+ * on, and the trigger is closed (one skip per episode, not one per reading). */
+static void test_suspended(void)
+{
+    inv_run r;
+    run_scenario(&(scenario){.mode = "bird", .motion = true, .hooks = true, .suspend = true}, &r);
+    CHECK(r.stats.started == 0 && r.skipped == 1 && r.on_skip_calls == 1);
+    CHECK_NEAR(r.skip_cm, 61.74, 0.01);
+    CHECK(r.rows && data_rows(r.rows) == 0);
+    CHECK(r.sensor_csv && strstr(r.sensor_csv, ",threat,"));
+    done(&r);
+
+    /* A skip ends like an investigation (cooldown, then free again): the next
+     * episode after the 100 ms cooldown is evaluated, and skipped, too. */
+    run_scenario(&(scenario){.mode = "bird", .motion = true, .hooks = true, .suspend = true,
+                             .two_episodes = true, .cooldown_ns = 100 * MS},
+                 &r);
+    CHECK(r.stats.started == 0 && r.skipped == 2 && r.on_skip_calls == 2);
+    done(&r);
+}
+
+/* --frames=delete reaches the worker. */
+static void test_extra_arg(void)
+{
+    inv_run r;
+    run_scenario(&(scenario){.mode = "bird", .motion = true, .hooks = true,
+                             .extra = "--frames=delete"},
+                 &r);
+    expect_row(&r, "ok", "0", "bird");
+    char *log = read_file(r.log);
+    CHECK(log && strstr(log, "args: --clip-s=3 --frames=delete"));
+    free(log);
+    done(&r);
+}
+
 int main(void)
 {
+    test_suspended();
+    test_extra_arg();
     test_bird();
     test_not_blocking();
     test_no_trigger();

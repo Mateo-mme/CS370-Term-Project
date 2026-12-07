@@ -15,7 +15,7 @@ BUILD := build
 LOGIC_SRCS := src/hcsr04.c src/pir.c src/csv.c src/metrics.c src/csv_store.c \
               src/mono_clock.c src/pipeline.c src/latency_match.c \
               src/investigate.c src/classify.c src/runlog.c src/monitor.c \
-              src/ipc.c src/procstat.c src/sensor.c
+              src/ipc.c src/procstat.c src/sensor.c src/soakcheck.c
 # Scripted GPIO backend for mocked-hardware tests.
 MOCK_SRCS  := src/gpio_mock.c
 # Real-hardware backend (needs libgpiod-dev).
@@ -55,7 +55,7 @@ MOCK_TESTS := $(patsubst tests/mock/%.c,$(BUILD)/tests/mock/%,$(wildcard tests/m
 .PHONY: all tools test test-unit test-mock check-flags bench transcripts clean
 
 all: $(BUILD)/crop_guard $(BUILD)/crop_cam $(BUILD)/crop_frames $(BUILD)/crop_features $(BUILD)/crop_feval \
-     $(BUILD)/crop_investigate $(BUILD)/crop_sensor tools
+     $(BUILD)/crop_investigate $(BUILD)/crop_sensor $(BUILD)/crop_soakcheck tools
 
 # Latency benchmark tools (Phase 5); see tools/bench.sh.
 tools: $(BUILD)/tools/stimulus $(BUILD)/tools/analyze
@@ -82,6 +82,10 @@ $(BUILD)/crop_frames: $(BUILD)/frames_main.o $(FRAMES_OBJS)
 
 $(BUILD)/crop_features: $(BUILD)/imgfeat_main.o $(BUILD)/imgfeat.o
 	$(CC) $(ALL_CFLAGS) -o $@ $^ -lm
+
+# Soak-run checker (slice 4): pure logic in src/soakcheck.c.
+$(BUILD)/crop_soakcheck: tools/soak_check.c $(LOGIC_OBJS) $(wildcard src/*.h)
+	$(CC) $(CPPFLAGS) $(ALL_CFLAGS) -o $@ $< $(LOGIC_OBJS)
 
 # Sensor process (slice 3, Mechanism E), started and supervised by crop_guard.
 $(BUILD)/crop_sensor: $(BUILD)/sensor_main.o $(LOGIC_OBJS) $(HW_OBJS)
@@ -161,6 +165,14 @@ $(BUILD)/tests/mock/test_logging: tests/mock/test_logging.c $(LOGIC_OBJS) \
 		$(MOCK_OBJS) $(INV_RUN_OBJS) $(BUILD)/tests/mock/fakes/fake_investigate $(TEST_HDRS)
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(ALL_CFLAGS) -o $@ $< $(LOGIC_OBJS) $(MOCK_OBJS) $(INV_RUN_OBJS)
+
+# Worker frame retention (slice 4): the real crop_investigate with the fake
+# camera and fake ffmpeg.
+$(BUILD)/tests/mock/test_worker_frames: tests/mock/test_worker_frames.c $(BUILD)/proc.o $(BUILD)/mono_clock.o \
+		$(BUILD)/crop_investigate $(BUILD)/tests/mock/fakes/fake_rpicam \
+		$(BUILD)/tests/mock/fakes/fake_ffmpeg $(TEST_HDRS)
+	@mkdir -p $(dir $@)
+	$(CC) $(CPPFLAGS) $(ALL_CFLAGS) -o $@ $< $(BUILD)/proc.o $(BUILD)/mono_clock.o
 
 # Supervision (slice 3): the real supervisor and multi-process loop, with a
 # fake sensor process (tests/mock/fakes/fake_sensor.c) instead of crop_sensor.

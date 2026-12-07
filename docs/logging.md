@@ -25,6 +25,7 @@ One line per event, `key=value` fields after a UTC timestamp:
 2026-12-07T16:50:09.000000Z level=info event=sensor_recovered sensor=hcsr04 down_s=9.0
 2026-12-07T17:00:00.000000Z level=info event=shutdown reason=signal uptime_s=8229 faults=none run_events=812 ... total_investigations=13 ...
 ```
+- **Process liveness in heartbeats (slice 4):** `proc_crop_guard=up pid_crop_guard=N`; under `--arch=multi` also `proc_pir=up|starting|down pid_pir=N|0 restarts_pir=N` (and the same for `hcsr04` unless `--range=off`) and `mode=both|distance_only|motion_only|none|starting`. `starting` = the process exists but has not said `hello` yet; `restarts_*` counts the times it went down.
 - **Levels:** `info`, `warn` or `error`. `warn` and `error` lines are also printed to stderr.
 - **Quoting:** a value that is empty or contains a space, `"`, `=`, `\` or a control character is double-quoted. Inside quotes, `"` and `\` are escaped, and control characters are written as `\n`, `\t`, `\xHH`.
 - **Length:** a line longer than 4096 bytes keeps only its complete fields and ends with `truncated=1`.
@@ -33,9 +34,11 @@ One line per event, `key=value` fields after a UTC timestamp:
 |---|---|---|
 | `startup` | after all files and GPIO lines are open | pid, mode, backend, range, alert/min cm, confirm, cooldown, `next_event_id`, file paths, `total_*` restored counts |
 | `investigation` | each result row (`warn` if status ≠ ok) | `event_id`, `inv_id`, `pir=1`, `distance_cm`, `classification` (bird / no_bird / unknown / none), `video`, `status`, `total_ms`, `stored` |
-| `heartbeat` | every `--heartbeat-s` (default 3600, max 3600) | `seq`, `uptime_s`, active `faults`, `last_event_age_s`, `new_*` counts since the last heartbeat, `total_*` counts |
+| `heartbeat` | every `--heartbeat-s` (default 3600, max 3600), on a fixed schedule from startup: a late tick does not delay the next one; after a stall, one heartbeat, then a full interval (no catch-up burst) | `seq`, `uptime_s`, active `faults`, process liveness (below), `disk_free_mb`, `last_event_age_s`, `new_*` counts since the last heartbeat, `total_*` counts, `rss_kb_<proc>` / `cpu_pct_<proc>` / `rss_age_s_<proc>` from the latest resource sample, `peak_*` |
 | `sensor_fault` / `sensor_recovered` | see below | `sensor`, `reason`, `down_s` |
 | `storage_error` / `storage_recovered` | a sensor-CSV or results-CSV write failed / succeeded again | `reason`, `failed_rows`, `down_s` |
+| `storage_low` / `storage_ok` | free space on `--data-dir` below / back above `--min-free-mb` (slice 4) | `free_mb`, `min_mb`, `down_s` |
+| `investigation_skipped` | a trigger while `storage_low` is active (no worker is started) | `reason=storage_low`, `trigger`, `distance_cm`, `free_mb` |
 | `error` | startup failures (log/CSV/results/GPIO), GPIO failure during the run | `component`, `msg`, `errno` |
 | `shutdown` | at exit, including error exits after the log opened | `reason` (duration / signal / error), `uptime_s`, `faults`, `run_*` counters, `total_*` counts |
 
@@ -56,6 +59,7 @@ A fault is logged once when it starts and once when it ends; it is never repeate
 | `pir` | motion held continuously for N s | `motion_end` | `--pir-stuck-s` (600) |
 | `camera` | 2 investigations in a row with status ≠ ok (Ctrl-C `interrupted` does not count) | the next `ok` | — |
 | storage | a CSV write fails | the next successful write to that file | — |
+| disk | free space (statvfs, checked every 10 s) below the floor; investigations are skipped while it lasts | free space back at or above the floor | `--min-free-mb` (1024; 0 = off), `--data-dir` (`data`) |
 
 GPIO read/write/wait errors stop the pipeline, as before, and are logged as `error component=gpio` followed by `shutdown reason=error`.
 

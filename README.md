@@ -42,6 +42,8 @@ cat data/system.log                         # startup/heartbeat/investigation/fa
 tools/inject.sh pir                         # fault injection: kill the PIR process (docs/supervision.md)
 cat data/resources.csv                      # RSS/CPU per process every --resource-s (default 60)
 ./build/crop_guard --arch=single            # one process, as before (the benchmark uses it)
+tools/soak.sh preflight                     # soak runs as systemd user units (docs/soak.md)
+tools/soak.sh start val20 --heartbeat-s=120 # ... status / inject / stop / check / evidence val20
 ./build/crop_feval --labels=labels.csv features.csv  # how well each feature separates labelled frames (docs/feval.md)
 ./build/crop_cam --record --duration-s=5 --mkdir --verify
 ./build/crop_guard --duration-s=60 --out=data/run.csv --quiet

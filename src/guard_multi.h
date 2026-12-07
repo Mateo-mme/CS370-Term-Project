@@ -63,6 +63,13 @@ typedef struct {
     uint64_t  bad_lines, foreign_events;
 } multi_state;
 
+/* Process liveness for the heartbeat (slice 4):
+ *   proc_crop_guard=up pid_crop_guard=N
+ *   proc_pir=up|starting|down pid_pir=N|0 restarts_pir=N  (same for hcsr04 if with_hc)
+ *   (starting = process exists but has not said hello yet; restarts = downs) 
+ *   mode=both|distance_only|motion_only|none|starting */
+void multi_put_liveness(const multi_state *ms, bool with_hc, runlog_line *ln);
+
 /* Runs until the duration ends or *stop is set, then stops both children.
  * Fills *st like pipeline_run (events, store_errors, ranges, range_timeouts,
  * threats; pir_edges counts motion events). Returns 0. */

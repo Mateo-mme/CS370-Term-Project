@@ -87,6 +87,13 @@ typedef struct {
     inv_runner run;
     mono_clock real;
     uint64_t   next_poll_real;
+    /* Optional: asked at each trigger; true = do not start a worker (e.g. the
+     * disk is nearly full). The trigger is then closed at once (cooldown as
+     * after a real investigation) and on_skip is told. */
+    bool (*suspended)(void *ctx);
+    void (*on_skip)(void *ctx, const inv_trigger *t);
+    void *suspend_ctx;
+    uint64_t skipped;
 } inv_session;
 
 /* inv_policy_init(&s->pol) + inv_runner_open(&s->run). Returns 0 or -1 (errno). */

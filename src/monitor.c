@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/statvfs.h>
 
 #define S_NS 1000000000ULL
 
@@ -13,7 +14,18 @@ void mon_params_default(mon_params *p)
         .pir_stuck_ns = 600 * S_NS,
         .camera_fails = 2,
         .heartbeat_ns = 3600 * S_NS,
+        .min_free_mb = 1024,
+        .disk_check_ns = 10 * S_NS,
     };
+}
+
+int mon_disk_free_mb(const char *dir, uint64_t *mb)
+{
+    struct statvfs v;
+    if (statvfs(dir, &v) != 0)
+        return -1;
+    *mb = (uint64_t)v.f_bavail * (uint64_t)v.f_frsize / (1024 * 1024);
+    return 0;
 }
 
 /* ---------- counting stored files ---------- */
@@ -96,7 +108,22 @@ int mon_count_file(mon_counts *c, const char *path, bool investigations)
 
 /* ---------- logging helpers ---------- */
 
-static const char *const fault_names[MON_NFAULTS] = {"hcsr04", "pir", "camera", "storage"};
+static const char *const fault_names[MON_NFAULTS] = {"hcsr04", "pir", "camera", "storage",
+                                                      "disk"};
+/* Log event names: start / end, and the key naming the component. */
+static const char *start_event(mon_fault_id id)
+{
+    return id == MON_STORAGE ? "storage_error" : id == MON_DISK ? "storage_low" : "sensor_fault";
+}
+static const char *end_event(mon_fault_id id)
+{
+    return id == MON_STORAGE ? "storage_recovered" : id == MON_DISK ? "storage_ok"
+                                                                   : "sensor_recovered";
+}
+static const char *target_key(mon_fault_id id)
+{
+    return id == MON_STORAGE || id == MON_DISK ? "target" : "sensor";
+}
 
 const char *mon_fault_name(mon_fault_id id)
 {
@@ -154,11 +181,13 @@ static void fault_start(monitor *m, mon_fault_id id, uint64_t now, const char *r
     m->f[id] = (mon_fault){.active = true, .since_ns = now};
     m->total.faults++;
     runlog_line ln;
-    begin(m, &ln, "warn", id == MON_STORAGE ? "storage_error" : "sensor_fault");
-    runlog_str(&ln, id == MON_STORAGE ? "target" : "sensor", fault_names[id]);
+    begin(m, &ln, "warn", start_event(id));
+    runlog_str(&ln, target_key(id), fault_names[id]);
     runlog_str(&ln, "reason", reason);
     if (k2)
         runlog_u64(&ln, k2, v2);
+    if (id == MON_DISK)
+        runlog_u64(&ln, "min_mb", m->p.min_free_mb);
     runlog_commit(m->log, &ln);
 }
 
@@ -169,9 +198,11 @@ static void fault_end(monitor *m, mon_fault_id id, uint64_t now)
     uint64_t down = now >= m->f[id].since_ns ? now - m->f[id].since_ns : 0;
     m->f[id].active = false;
     runlog_line ln;
-    begin(m, &ln, "info", id == MON_STORAGE ? "storage_recovered" : "sensor_recovered");
-    runlog_str(&ln, id == MON_STORAGE ? "target" : "sensor", fault_names[id]);
+    begin(m, &ln, "info", end_event(id));
+    runlog_str(&ln, target_key(id), fault_names[id]);
     runlog_dbl(&ln, "down_s", (double)down / 1e9, 1);
+    if (id == MON_DISK)
+        runlog_u64(&ln, "free_mb", m->disk_free_mb);
     runlog_commit(m->log, &ln);
 }
 
@@ -187,10 +218,39 @@ void mon_init(monitor *m, const mon_params *p, runlog *log, const mono_clock *cl
         m->p.camera_fails = 1;
     if (m->p.heartbeat_ns == 0)
         m->p.heartbeat_ns = S_NS;
+    if (m->p.disk_check_ns == 0)
+        m->p.disk_check_ns = 10 * S_NS;
     if (restored)
         m->total = *restored;
     m->at_last_hb = m->total;
     m->next_hb_ns = now_ns + m->p.heartbeat_ns;
+    m->disk_free = mon_disk_free_mb;
+    m->next_disk_ns = now_ns; /* first tick: check (and log a fault) */
+    if (m->p.disk_dir)
+        m->disk_known = mon_disk_free_mb(m->p.disk_dir, &m->disk_free_mb) == 0;
+}
+
+bool mon_disk_low(const monitor *m)
+{
+    return m->f[MON_DISK].active;
+}
+
+static void check_disk(monitor *m, uint64_t now)
+{
+    if (!m->p.disk_dir || now < m->next_disk_ns)
+        return;
+    m->next_disk_ns = now + m->p.disk_check_ns;
+    uint64_t mb;
+    if (m->disk_free(m->p.disk_dir, &mb) != 0) {
+        m->disk_known = false; /* cannot tell: leave the fault state as it is */
+        return;
+    }
+    m->disk_known = true;
+    m->disk_free_mb = mb;
+    if (mb < m->p.min_free_mb)
+        fault_start(m, MON_DISK, now, "low_free_space", "free_mb", mb);
+    else
+        fault_end(m, MON_DISK, now);
 }
 
 void mon_on_event(monitor *m, const event_record *r)
@@ -228,12 +288,17 @@ void mon_on_event(monitor *m, const event_record *r)
 
 void mon_on_tick(monitor *m, uint64_t now)
 {
+    check_disk(m, now);
     if (m->motion && now >= m->motion_ns + m->p.pir_stuck_ns)
         fault_start(m, MON_PIR, now, "stuck_high", "held_s", (now - m->motion_ns) / S_NS);
 
     if (now < m->next_hb_ns)
         return;
-    m->next_hb_ns = now + m->p.heartbeat_ns; /* no catch-up bursts */
+    /* Fixed schedule (no drift from late ticks), but after a long stall the
+     * next one is a full interval away: no catch-up bursts. */
+    m->next_hb_ns += m->p.heartbeat_ns;
+    if (m->next_hb_ns <= now)
+        m->next_hb_ns = now + m->p.heartbeat_ns;
     m->heartbeats++;
     runlog_line ln;
     begin(m, &ln, "info", "heartbeat");
@@ -242,6 +307,14 @@ void mon_on_tick(monitor *m, uint64_t now)
     char faults[64];
     mon_active_faults(m, faults, sizeof faults);
     runlog_str(&ln, "faults", faults);
+    if (m->hb_extra)
+        m->hb_extra(m->hb_extra_ctx, &ln);
+    if (m->p.disk_dir) {
+        if (m->disk_known)
+            runlog_u64(&ln, "disk_free_mb", m->disk_free_mb);
+        else
+            runlog_str(&ln, "disk_free_mb", "unknown");
+    }
     if (m->have_event)
         runlog_dbl(&ln, "last_event_age_s",
                    now >= m->last_event_ns ? (double)(now - m->last_event_ns) / 1e9 : 0, 1);
@@ -271,6 +344,8 @@ void mon_on_tick(monitor *m, uint64_t now)
                 runlog_u64(&ln, key, p->rss_kb);
                 snprintf(key, sizeof key, "cpu_pct_%s", p->name);
                 runlog_dbl(&ln, key, p->cpu_pct, 2);
+                snprintf(key, sizeof key, "rss_age_s_%s", p->name);
+                runlog_dbl(&ln, key, now >= p->last_ns ? (double)(now - p->last_ns) / 1e9 : 0, 0);
             }
             snprintf(key, sizeof key, "peak_rss_kb_%s", p->name);
             runlog_u64(&ln, key, p->peak_rss_kb);
