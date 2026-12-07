@@ -24,6 +24,10 @@ CAM_SRCS   := src/camera.c src/proc.c src/camera_run.c
 # Frame extraction (Phase 8, slice 1): runs ffmpeg as a child process.
 # Reuses proc.c and camera.c's directory checks; independent of detection.
 FRAMES_SRCS := src/frames.c src/frames_run.c
+# Visual features of extracted frames (Phase 8, slice 2): pure C + libm,
+# no image libraries, no classifier. (Named imgfeat.* because src/features.h
+# would shadow glibc's <features.h> under -Isrc.)
+IMGFEAT_SRCS := src/imgfeat.c
 
 LOGIC_OBJS := $(LOGIC_SRCS:src/%.c=$(BUILD)/%.o)
 MOCK_OBJS  := $(MOCK_SRCS:src/%.c=$(BUILD)/%.o)
@@ -38,7 +42,7 @@ MOCK_TESTS := $(patsubst tests/mock/%.c,$(BUILD)/tests/mock/%,$(wildcard tests/m
 
 .PHONY: all tools test test-unit test-mock check-flags bench transcripts clean
 
-all: $(BUILD)/crop_guard $(BUILD)/crop_cam $(BUILD)/crop_frames tools
+all: $(BUILD)/crop_guard $(BUILD)/crop_cam $(BUILD)/crop_frames $(BUILD)/crop_features tools
 
 # Latency benchmark tools (Phase 5); see tools/bench.sh.
 tools: $(BUILD)/tools/stimulus $(BUILD)/tools/analyze
@@ -59,6 +63,9 @@ $(BUILD)/crop_cam: $(BUILD)/cam_main.o $(CAM_OBJS)
 
 $(BUILD)/crop_frames: $(BUILD)/frames_main.o $(FRAMES_OBJS)
 	$(CC) $(ALL_CFLAGS) -o $@ $^
+
+$(BUILD)/crop_features: $(BUILD)/imgfeat_main.o $(BUILD)/imgfeat.o
+	$(CC) $(ALL_CFLAGS) -o $@ $^ -lm
 
 $(BUILD)/%.o: src/%.c $(wildcard src/*.h) | $(BUILD)
 	$(CC) $(CPPFLAGS) $(ALL_CFLAGS) -c -o $@ $<
@@ -103,6 +110,11 @@ $(BUILD)/tests/mock/test_frames_proc: tests/mock/test_frames_proc.c $(FRAMES_OBJ
 		$(BUILD)/tests/mock/fakes/fake_ffmpeg $(TEST_HDRS)
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(ALL_CFLAGS) -o $@ $< $(FRAMES_OBJS)
+
+# Feature-extraction tests (Phase 8, slice 2): synthetic images, software-only.
+$(BUILD)/tests/unit/test_imgfeat: tests/unit/test_imgfeat.c $(BUILD)/imgfeat.o $(TEST_HDRS)
+	@mkdir -p $(dir $@)
+	$(CC) $(CPPFLAGS) $(ALL_CFLAGS) -o $@ $< $(BUILD)/imgfeat.o -lm
 
 test: test-unit test-mock
 

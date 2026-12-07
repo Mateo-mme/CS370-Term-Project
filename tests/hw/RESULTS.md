@@ -63,6 +63,20 @@ Real ffmpeg 7.1.5 on the Pi. Only runs with actual output are recorded.
 | 2026-12-07 | Phase 7 regression | `crop_cam --check`; `crop_cam --record --duration-s=5 --verify` | camera available, exit 0; saved 2 511 566 B, 151 frames, exit 0 | pass |
 | 2026-12-07 | timing | the runs above | 5 s recording → 5 PPM frames at 640 px in 3.1–3.3 s of wall time (software H.264 decoding on the A53s) | observation |
 
+## Visual features (Phase 8, slice 2)
+
+Measurements only (no classifier). Only runs with actual output are recorded.
+
+| Date       | Test      | Command (abridged) | Observed | Result |
+|------------|-----------|--------------------|----------|--------|
+| 2026-12-07 | HW-FX-1   | `crop_features --mask=otsu` and `--mask=sauvola` on the 10 PPM frames in `data/frames/` (3 runs, dark indoor desk scenes, **no bird**) | All `ok`, exit 0. mean_y 21.1–29.5, sd 24.9–29.9, dark_frac 0.37–0.57, edge_frac 0.008–0.012. Otsu: t 33–38, fg 0.21–0.41, 11–15 regions, largest 53 663–79 033 px. Sauvola: fg 0.15–0.24, 57–99 regions, largest 12 704–20 298 px, compactness 0.012–0.036. 107–158 ms/frame | pass (values in range; masks noisy on these dark frames) |
+| 2026-12-07 | HW-FX-2 (smoke only) | `--bg-dir=<run 002338>` (5 frames), applied to frame 3 of that run and to a frame of a different recording | Same run: fg 0.0003, 0 regions, 64 ms. Other recording (scene and light changed): fg 0.456, 32 regions. Not the planned empty/bird test: no bird recording yet | observation |
+| 2026-12-07 | HW-FX-3 (synthetic part) | all-grey (128) and all-black 640×480 PPMs | Both `ok`: sd 0, edge 0, fg 0, 0 regions (Sauvola). Lens-covered recording not yet done | pass (partial) |
+| 2026-12-07 | HW-FX-4   | text `.ppm`, truncated PPM (5000 B), a JPG frame, missing path, with 2 valid frames in the same run | "not a binary PPM (P6, maxval 255)", "image data truncated", "not a binary PPM…", "image missing or unreadable: No such file or directory"; valid frames still processed; every row 41 columns; exit 2 (last failure) | pass |
+| 2026-12-07 | Regression | `crop_cam --check`; `crop_cam --record --duration-s=5 --verify`; `crop_frames` on it; `crop_features` on its frames | camera available, exit 0; 2 512 813 B, 151 frames, exit 0; 5 frames (3243 ms), exit 0; 5 rows `ok`, 110–122 ms/frame | pass |
+
+Not yet run: HW-FX-2 with a real or proxy bird, the lens-covered frame, HW-FX-5 (valgrind not installed).
+
 ## Notes
 
 - **Stimulus spacing bug (found on hardware, fixed):** the first version

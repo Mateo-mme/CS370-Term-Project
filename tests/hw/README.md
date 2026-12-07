@@ -138,3 +138,33 @@ Pass if: at least 1 frame at 1000 ms, and more at 200 ms (consistent with `ffpro
 **HW-FRM-6: no overwriting.** Record `sha256sum` of several videos. Run `crop_frames` on all of them,
 then save `stat -c '%n %s %Y'` of every frame. Run it again.
 Pass if: there is a new run directory per video per run, the first run's frames are unchanged, and `sha256sum -c` passes.
+
+## Visual features (Phase 8, slice 2)
+
+`crop_features` on frames from `crop_frames` (see `docs/features.md`). These are measurements only;
+no test may claim that a bird was "detected".
+
+**HW-FX-1: several real frames.** `./build/crop_features --mask=otsu|sauvola data/frames/*/frame_*.ppm`
+Pass if: one 41-column row per frame, status `ok`, every fraction in [0, 1], exit 0. Record ms/frame.
+
+**HW-FX-2: empty scene vs. bird (fixed camera, do not move it between recordings).**
+1. `crop_cam --record --duration-s=10` of the empty scene; `crop_frames --interval-ms=500` on it.
+2. Same scene with a bird (or a bird photo held up; label it **proxy** in RESULTS.md); extract its frames.
+3. Run all three masks; for KNN use `--bg-dir=<empty run>` and hold 1–2 empty frames *out* of that directory.
+Record: n_regions, r1_area, compactness for bird frames vs. held-out empty frames. This is an observation.
+
+**HW-FX-3: blank frames.** A frame recorded with the lens covered, and a synthetic all-grey 640×480 PPM.
+Pass if: `ok`, sd_y ≈ 0 for the grey image, 0 regions with Otsu and Sauvola on the grey image.
+
+**HW-FX-4: invalid input.** Each must give a row with the error text and a non-zero exit, and the run continues:
+
+| Input | Expected status / exit |
+|---|---|
+| text file named `.ppm` | not a binary PPM, 3 |
+| truncated PPM (first 5000 B of a frame) | image data truncated, 5 |
+| a JPG frame | not a binary PPM, 3 |
+| missing path | image missing or unreadable, 2 |
+
+**HW-FX-5: memory.** `valgrind --leak-check=full --error-exitcode=1 ./build/crop_features <frames and invalid files>`
+and `valgrind --leak-check=full --error-exitcode=1 ./build/tests/unit/test_imgfeat`.
+Pass if: "All heap blocks were freed" and exit status not 1.
