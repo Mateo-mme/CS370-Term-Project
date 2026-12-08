@@ -232,7 +232,10 @@ static int run_irq(pipe_ctx *p, gpio_backend *b, volatile sig_atomic_t *stop)
             if (hcsr04_on_edge(&rng, e.type, e.timestamp_ns, &rd))
                 emit_distance(p, &rd, e.timestamp_ns, handled, true);
         }
-        emit_motion(p, pir_tick(&pir, handled, &edge_ns), edge_ns, handled, true);
+        /* Call first, then read edge_ns: the order in which function
+         * arguments are evaluated is unspecified in C. */
+        pir_event tick = pir_tick(&pir, handled, &edge_ns);
+        emit_motion(p, tick, edge_ns, handled, true);
         if (hcsr04_check_timeout(&rng, handled, &rd))
             emit_distance(p, &rd, handled, handled, false);
     }
@@ -303,8 +306,11 @@ static int run_poll(pipe_ctx *p, gpio_backend *b, volatile sig_atomic_t *stop)
             }
             sampled = now_ns(p);
             p->stats->samples++;
-            emit_motion(p, pir_on_level(&pir, level, sampled, &edge_ns), edge_ns, sampled, false);
-            emit_motion(p, pir_tick(&pir, sampled, &edge_ns), edge_ns, sampled, false);
+            /* Call first, then read edge_ns (unspecified argument order). */
+            pir_event ev = pir_on_level(&pir, level, sampled, &edge_ns);
+            emit_motion(p, ev, edge_ns, sampled, false);
+            ev = pir_tick(&pir, sampled, &edge_ns);
+            emit_motion(p, ev, edge_ns, sampled, false);
         }
 
         if (ranging_active(p) && sampled >= p->next_trig) {
