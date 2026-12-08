@@ -208,8 +208,9 @@ static uint8_t percentile(const uint32_t hist[256], size_t n, unsigned pct)
     return 255;
 }
 
-/* HSV saturation (0..1) and hue bin (-1 if grey) of one pixel. */
-static double pixel_sat(const uint8_t *px, int *hue_bin, bool *colorful)
+/* HSV saturation (0..1) and hue bin (-1 if grey) of one pixel. If hue_deg is
+ * not NULL it receives the hue in degrees (0..360), or -1 if grey. */
+static double pixel_sat(const uint8_t *px, int *hue_bin, bool *colorful, double *hue_deg)
 {
     int r = px[0], g = px[1], b = px[2];
     int mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
@@ -218,6 +219,8 @@ static double pixel_sat(const uint8_t *px, int *hue_bin, bool *colorful)
     double sat = mx ? (double)d / mx : 0.0;
     *colorful = sat > 0.2 && mx > 25; /* V > 0.1 */
     *hue_bin = -1;
+    if (hue_deg)
+        *hue_deg = -1.0;
     if (d > 0) {
         double hue;
         if (mx == r)
@@ -228,6 +231,8 @@ static double pixel_sat(const uint8_t *px, int *hue_bin, bool *colorful)
             hue = 60.0 * ((double)(r - g) / d + 4.0);
         int bin = (int)(hue / 30.0);
         *hue_bin = bin < 0 ? 0 : (bin >= FX_HUE_BINS ? FX_HUE_BINS - 1 : bin);
+        if (hue_deg)
+            *hue_deg = hue;
     }
     return sat;
 }
@@ -247,7 +252,7 @@ static void brightness_and_color(const fx_image *img, const uint8_t *y, fx_featu
         sum_b += px[2];
         int bin;
         bool c;
-        sum_sat += pixel_sat(px, &bin, &c);
+        sum_sat += pixel_sat(px, &bin, &c, NULL);
         if (c) {
             colorful++;
             if (bin >= 0)
@@ -535,7 +540,19 @@ static void region_details(const fx_image *img, const uint8_t *y, const uint32_t
             sum_y[k] += y[i];
             int bin;
             bool c;
-            sum_sat[k] += pixel_sat(img->rgb + 3 * i, &bin, &c);
+            double hue_deg;
+            double sat = pixel_sat(img->rgb + 3 * i, &bin, &c, &hue_deg);
+            sum_sat[k] += sat;
+            if (k == 0) { /* largest region: joint hue x saturation histogram */
+                if (hue_deg < 0) {
+                    out->r1_grey++;
+                } else {
+                    int hb = (int)(hue_deg / 10.0), sb = (int)(sat * 10.0);
+                    hb = hb < 0 ? 0 : (hb >= FX_HS_HUE_BINS ? FX_HS_HUE_BINS - 1 : hb);
+                    sb = sb < 0 ? 0 : (sb >= FX_HS_SAT_BINS ? FX_HS_SAT_BINS - 1 : sb);
+                    out->r1_hs[hb][sb]++;
+                }
+            }
             bool edge = x == 0 || r == 0 || x + 1 == w || r + 1 == h || labels[i - 1] != l ||
                         labels[i + 1] != l || labels[i - w] != l || labels[i + w] != l;
             if (edge)

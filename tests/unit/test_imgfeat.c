@@ -42,6 +42,18 @@ static void rect(fx_image *im, uint32_t x0, uint32_t y0, uint32_t w, uint32_t h,
             put(im, x, y, v);
 }
 
+static void rect_rgb(fx_image *im, uint32_t x0, uint32_t y0, uint32_t w, uint32_t h, uint8_t r,
+                     uint8_t g, uint8_t b)
+{
+    for (uint32_t y = y0; y < y0 + h; y++)
+        for (uint32_t x = x0; x < x0 + w; x++) {
+            uint8_t *p = im->rgb + 3 * ((size_t)y * im->w + x);
+            p[0] = r;
+            p[1] = g;
+            p[2] = b;
+        }
+}
+
 static void write_bytes(const char *name, const void *data, size_t n, char *path, size_t cap)
 {
     snprintf(path, cap, "%s/%s", tmpdir, name);
@@ -253,6 +265,77 @@ static void test_region_ordering_and_connectivity(void)
     CHECK(f.regions[0].area == 48 && f.regions[FX_MAX_REGIONS - 1].area == 20);
     for (uint32_t k = 1; k < f.n_kept; k++)
         CHECK(f.regions[k - 1].area >= f.regions[k].area);
+    fx_image_free(&im);
+}
+
+/* Sum of the r1 hue x saturation histogram plus its grey pixels. */
+static uint64_t r1_hs_total(const fx_features *f)
+{
+    uint64_t t = f->r1_grey;
+    for (int h = 0; h < FX_HS_HUE_BINS; h++)
+        for (int s = 0; s < FX_HS_SAT_BINS; s++)
+            t += f->r1_hs[h][s];
+    return t;
+}
+
+/* SYNTHETIC images: the joint hue x saturation histogram of the largest
+ * region (input for the classifier's skin gate). Bins are 10 deg x 0.1. */
+static void test_r1_hue_sat(void)
+{
+    fx_features f;
+    fx_params p = params(FX_MASK_OTSU);
+
+    /* Orange (255,128,0): hue 60*128/255 = 30.1 deg -> bin 3; sat 1.0 -> last bin (9). */
+    fx_image im = img_new(100, 60, 255, 255, 255);
+    rect_rgb(&im, 30, 20, 20, 10, 255, 128, 0);
+    CHECK(fx_compute(&im, NULL, &p, &f) == FX_OK);
+    CHECK(f.n_kept == 1 && f.regions[0].area == 200);
+    CHECK(f.r1_hs[3][9] == 200 && f.r1_grey == 0);
+    CHECK(r1_hs_total(&f) == 200);
+    fx_image_free(&im);
+
+    /* Muted orange (200,150,110): sat 90/200 = 0.45 -> bin 4; hue 60*40/90 = 26.7 -> bin 2. */
+    im = img_new(100, 60, 255, 255, 255);
+    rect_rgb(&im, 30, 20, 20, 10, 200, 150, 110);
+    CHECK(fx_compute(&im, NULL, &p, &f) == FX_OK);
+    CHECK(f.n_kept == 1 && f.r1_hs[2][4] == 200 && r1_hs_total(&f) == 200);
+    fx_image_free(&im);
+
+    /* Grey region: no hue, every pixel counted as grey. */
+    im = img_new(100, 60, 255, 255, 255);
+    rect(&im, 30, 20, 20, 10, 0);
+    CHECK(fx_compute(&im, NULL, &p, &f) == FX_OK);
+    CHECK(f.r1_grey == 200 && r1_hs_total(&f) == 200);
+    fx_image_free(&im);
+
+    /* Two regions: only the largest (grey, 100 px) is counted, not the
+     * smaller red one (25 px). */
+    p.min_area = 10;
+    im = img_new(60, 40, 255, 255, 255);
+    rect(&im, 30, 10, 10, 10, 0);
+    rect_rgb(&im, 5, 5, 5, 5, 200, 0, 0);
+    CHECK(fx_compute(&im, NULL, &p, &f) == FX_OK);
+    CHECK(f.n_kept == 2 && f.regions[0].area == 100);
+    CHECK(f.r1_grey == 100 && r1_hs_total(&f) == 100);
+    fx_image_free(&im);
+
+    /* No region: the histogram stays empty. */
+    im = img_new(64, 48, 128, 128, 128);
+    CHECK(fx_compute(&im, NULL, &p, &f) == FX_OK);
+    CHECK(f.n_kept == 0 && r1_hs_total(&f) == 0);
+    fx_image_free(&im);
+
+    /* Sauvola, lightly textured background with a small two-colour dark patch
+     * (smaller than the 25 px window, so the patch is foreground): the
+     * histogram accounts for every pixel of r1, whatever the mask. */
+    p = params(FX_MASK_SAUVOLA);
+    im = img_new(120, 90, 0, 0, 0);
+    for (size_t i = 0; i < (size_t)120 * 90 * 3; i++)
+        im.rgb[i] = (uint8_t)(190 + (i * 2654435761u >> 28)); /* 190..205 */
+    rect_rgb(&im, 50, 40, 5, 10, 90, 40, 20);
+    rect_rgb(&im, 55, 40, 5, 10, 30, 40, 90);
+    CHECK(fx_compute(&im, NULL, &p, &f) == FX_OK);
+    CHECK(f.n_kept > 0 && r1_hs_total(&f) == f.regions[0].area);
     fx_image_free(&im);
 }
 
@@ -520,6 +603,7 @@ int main(void)
     test_edges();
     test_rectangle();
     test_region_ordering_and_connectivity();
+    test_r1_hue_sat();
     test_blank();
     test_sauvola_vs_otsu();
     test_knn();

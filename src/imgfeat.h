@@ -89,6 +89,12 @@ typedef struct {
 
 #define FX_MAX_REGIONS 8
 
+/* Joint hue x saturation histogram of the largest region (input for a skin
+ * test in classify.c; no threshold here). Hue in 10-degree bins, HSV
+ * saturation in 0.1 bins (1.0 goes to the last bin). */
+#define FX_HS_HUE_BINS 36
+#define FX_HS_SAT_BINS 10
+
 typedef struct {
     uint32_t      w, h;
     fx_brightness bright;
@@ -100,6 +106,10 @@ typedef struct {
     uint32_t      n_regions;      /* regions with area >= min_area */
     uint32_t      n_kept;         /* entries filled in regions[] */
     fx_region     regions[FX_MAX_REGIONS]; /* largest first */
+    /* regions[0] only; all zero if n_kept == 0. Every r1 pixel is counted
+     * once: sum(r1_hs) + r1_grey == regions[0].area. */
+    uint32_t      r1_hs[FX_HS_HUE_BINS][FX_HS_SAT_BINS];
+    uint32_t      r1_grey; /* r1 pixels with R == G == B (no hue) */
 } fx_features;
 
 /* KNN background model: n_samples luma samples per pixel, taken from frames
