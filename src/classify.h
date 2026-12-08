@@ -107,6 +107,17 @@ typedef struct {
     /* Image-only fallback (no valid distance): r1 area / frame area.
      * TODO: set from the HW-CLS clips recorded Wednesday (open: 0 / 1). */
     double area_frac_min, area_frac_max;
+    /* Clip rule: bird iff n_pass >= min_share * n AND (a run of >= k_consec
+     * passing frames anywhere OR a run of >= k_end passing frames ending at
+     * the last frame). k values below 1 count as 1. min_frames and min_share
+     * are copied from cls_params_default (the HW-FE-1 rule), so with the
+     * defaults the verdict equals cls_sauvola_rule's. TODO: set all four
+     * from the HW-CLS clips recorded Wednesday (k_end < k_consec accepts a
+     * subject that arrives late). */
+    size_t min_frames; /* fewer analysed frames -> unknown (default 2) */
+    double min_share;  /* default 0.5 */
+    size_t k_consec;   /* default 1 */
+    size_t k_end;      /* default 1 */
 } cls_multi_params;
 
 void cls_multi_params_default(cls_multi_params *p);
@@ -121,5 +132,31 @@ void cls_frame_from_fx(const fx_features *f, const cls_multi_params *p, cls_fram
  * (valid distance, a region, focal_px > 0), else NaN. */
 cls_frame_why cls_frame_check(const cls_frame *f, double distance_cm, const cls_multi_params *p,
                               double *len_cm);
+
+#define CLS_MAX_FRAMES 64 /* same as the worker's MAX_FRAMES */
+
+typedef struct {
+    cls_verdict   verdict;
+    size_t        n;             /* frames given */
+    size_t        n_pass;        /* frames with why == CLS_F_PASS */
+    size_t        n_fg;          /* frames with fg_frac >= fg_min (the CSV's n_fg_frames) */
+    size_t        first_pass;    /* index of the first passing frame, or n if none */
+    size_t        longest_run;   /* longest run of consecutive passing frames */
+    size_t        end_run;       /* passing run ending at the last frame (0 if it fails) */
+    bool          used_distance; /* distance valid: size gate instead of area gate */
+    bool          config_error;  /* some frame returned CLS_F_CONFIG */
+    cls_frame_why why[CLS_MAX_FRAMES];
+    double        len_cm[CLS_MAX_FRAMES]; /* NaN where not computed */
+} cls_multi_result;
+
+/* Classifies one clip: f[0..n-1] in time order, one trigger distance for the
+ * whole clip (invalid = image-only). Unknown if n == 0, n < min_frames,
+ * n > CLS_MAX_FRAMES (nothing else is filled then), or any frame has a
+ * configuration error. f may be NULL when n == 0. */
+cls_verdict cls_multi_classify(const cls_frame *f, size_t n, double distance_cm,
+                               const cls_multi_params *p, cls_multi_result *out);
+
+/* "multi1:dist" or "multi1:img" for the results file. Returns snprintf's result. */
+int cls_multi_rule_name(char *dst, size_t n, const cls_multi_params *p, bool used_distance);
 
 #endif

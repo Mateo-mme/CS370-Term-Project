@@ -75,6 +75,8 @@ void cls_multi_params_default(cls_multi_params *p)
         .len_min_cm = 0.0, .len_max_cm = INFINITY,
         .focal_px = 0.0, .focal_ref_w = 0.0, .cam_offset_cm = 0.0,
         .area_frac_min = 0.0, .area_frac_max = 1.0,
+        .min_frames = old.min_frames, .min_share = old.min_share,
+        .k_consec = 1, .k_end = 1,
     };
 }
 
@@ -149,4 +151,48 @@ cls_frame_why cls_frame_check(const cls_frame *f, double distance_cm, const cls_
         return area_set ? CLS_F_CONFIG : CLS_F_PASS;
     double frac = (double)f->area / ((double)f->w * f->h);
     return frac < p->area_frac_min || frac > p->area_frac_max ? CLS_F_AREA : CLS_F_PASS;
+}
+
+/* ---------- multi-feature classifier: clip rule ---------- */
+
+cls_verdict cls_multi_classify(const cls_frame *f, size_t n, double distance_cm,
+                               const cls_multi_params *p, cls_multi_result *out)
+{
+    *out = (cls_multi_result){.verdict = CLS_UNKNOWN, .n = n, .first_pass = n};
+    if (n == 0 || n > CLS_MAX_FRAMES)
+        return out->verdict;
+    out->used_distance = isfinite(distance_cm) && distance_cm > 0.0;
+    size_t run = 0;
+    for (size_t i = 0; i < n; i++) {
+        cls_frame_why w = cls_frame_check(&f[i], distance_cm, p, &out->len_cm[i]);
+        out->why[i] = w;
+        if (f[i].fg_frac >= p->fg_min)
+            out->n_fg++;
+        if (w == CLS_F_CONFIG)
+            out->config_error = true;
+        if (w == CLS_F_PASS) {
+            if (out->n_pass++ == 0)
+                out->first_pass = i;
+            if (++run > out->longest_run)
+                out->longest_run = run;
+        } else {
+            run = 0;
+        }
+    }
+    out->end_run = run;
+    if (n < p->min_frames || out->config_error)
+        return out->verdict;
+    size_t k_consec = p->k_consec ? p->k_consec : 1;
+    size_t k_end = p->k_end ? p->k_end : 1;
+    /* n_pass / n >= min_share, without dividing (as cls_sauvola_rule) */
+    bool share = (double)out->n_pass >= p->min_share * (double)n;
+    bool runs = out->longest_run >= k_consec || out->end_run >= k_end;
+    out->verdict = share && runs ? CLS_BIRD : CLS_NO_BIRD;
+    return out->verdict;
+}
+
+int cls_multi_rule_name(char *dst, size_t n, const cls_multi_params *p, bool used_distance)
+{
+    (void)p;
+    return snprintf(dst, n, "multi1:%s", used_distance ? "dist" : "img");
 }
