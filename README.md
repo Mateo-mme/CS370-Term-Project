@@ -29,6 +29,7 @@ required parts:
    HC-SR04 sensor (motion sensor)
    HC-SR501 (PIR)
    recommended 32GB micro SD card
+   Micro USB power supply
 
 How to wire:
    HC-SR04:
@@ -44,6 +45,9 @@ How to wire:
 
    Arducam:
       connect ribbon cable to CSI camera port
+
+Required OS on the pi3B:
+   Raspberry PI OS 64-bit Trixie
       
       
       
