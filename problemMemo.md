@@ -6,7 +6,7 @@ In the United States, the farming industry loses roughly 1 billon dollars a year
 ## Why a device
 A farmer can't constantly monitor their crops. A phone app can't solve this because birds need a physical presence in place in order to be warded off
 ## The sensors
-distance sensor to limit the proximity in which it detect birds and a motion sensor to detect where in the field of view of our device is the bird.
+distance sensor to limit the proximity in which it detect heat from any motion from a heat source (animals/humans) and a motion sensor to detect where in the field of view of our device is the detected subject.
 ## The mechanisms
 Interrupt driven input(Mechanism B):Immediate recognition to events occuring in the vicinity of the device for monitoring/logging
 

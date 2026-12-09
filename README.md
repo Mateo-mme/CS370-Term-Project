@@ -17,7 +17,44 @@ The core is C17 and uses libgpiod v2.
 | `results/README.md` | Interrupt vs. polling results and interpretation |
 | `tests/hw/README.md`, `tests/hw/RESULTS.md` | Physical test procedures and the dated log of every hardware run |
 | `transcripts/README.md` | Raw Claude Code session transcripts |
+## Hardware setup
+```sh
+required parts:
+   Raspberry pi 3B
+   jumper wires (male to female, female to female, male to female)
+   breadboard
+   2.2 ohm resistors
+   1 ohm resistor
+   Arducam 5MP
+   HC-SR04 sensor (motion sensor)
+   HC-SR501 (PIR)
+   recommended 32GB micro SD card
+   Micro USB power supply
 
+How to wire:
+   HC-SR04:
+      GND to any GND or pin 2 or 4
+      TRIG to pin 16
+      ECHO to breadboard to 1 ohm resistor to 2.2 ohm resistor to pin 18
+   PIR/HC-SR501:
+      VCC to 2 or 4
+      GND to any GND
+      OUT to 37
+
+   !depending on the quality of the PIR, the wifi signal from the pi could interfere with PIR sensing, so position it as far from the pis board as your jmper wires allow!
+
+   Arducam:
+      connect ribbon cable to CSI camera port
+
+Required OS on the pi3B:
+   Raspberry PI OS 64-bit Trixie
+      
+      
+      
+      
+      
+   
+```
 ## Build
 
 ```sh
