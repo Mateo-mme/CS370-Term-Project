@@ -1,50 +1,6 @@
-# EVALUATION - Crop Guardians
-
-Mateo Estrada, Juan Gutierrez 
-
-**Hardware and builds** Everything was measured on a Raspberry Pi 3 Model B, with a HC-SR501 PIR on GPIO26, an HC-SR04 with a voltage divider
-on GPIO23/24, and an ov5647 camera.
-
-| Run | Date | What | Build | Raw files |
-|---|---|---|---|---|
-| `make bench` | Oct 28 | interrupt vs. polling (Mechanism B) | Phase 5  | `results/` |
-| HW-INV / HW-FE runs | Dec 6–7 | camera, features, investigations | per `tests/hw/RESULTS.md` | `tests/hw/RESULTS.md` |
-| `val20b` | Dec 7, 20 min | fault-injection validation | `main` | `soak/val20b/` |
-| `soak48` | Dec 7–9, 49 h | the graded soak | `main` | `soak/soak48/` |
-
-## 1. Latency
-**GPIO input path (Mechanism B benckmark, idle CPU).** 'tools/stimulus' toggles GPIO5, jumpered to GPIO6, which the unchanged 'crop-guard' recieves. 1000 edges per configuration, random 20-50ms spacing. Latency = handler time muns the time just before the stimulus write. Source: 'results/summary.csv', with the full distributions in 'results/hist_*.csv'.
-
-| Mechanism | p50 | p90 | p99 | max | missed |
-|---|---:|---:|---:|---:|---:|
-| irq (edge events) | 83 µs | 129 µs | 3.86 ms | 34.7 ms | 0 / 1000 |
-| poll 100 µs | 68 µs | 106 µs | 140 µs | 27.8 ms | 0 / 1000 |
-| poll 1 ms | 538 µs | 944 µs | 13.2 ms | 35.7 ms | 0 / 1000 |
-| poll 10 ms | 4.86 ms | 9.00 ms | 9.99 ms | 25.1 ms | 2 / 1000 |
-
-The tens-of-ms tails appear in every, mode and they come from the pre-row 'fsync' in the same event loop (SD card fsync: p50 3.8ms, p99. 10.8ms, max 22ms; 'resutls/README.md'), not from the input machine.
-
-**Under loaded CPU: not measured.** Every latency above was measured with the CPU
-otherwise idle (load average 0.17, `results/env.txt`). We did not repeat the benchmark
-with the CPU under contention (for example `stress-ng --cpu 4`), so we can't say how much
-the p99 and max values grow under load. The `load_cpu_pct` column in
-`results/summary.csv` is not that measurement: it is the CPU cost of handling the 1000
-events (section 5), not event latency while other work competes for the CPU. See
-Limitations.
-
-**Event to investigat.** From 'motion_start' to the investigation trigger, and from trigger to worker spawn:
-
-| Source | motion → trigger | trigger → spawn | whole investigation |
-|---|---:|---:|---:|
-| HW-INV-3 A/C, 4th runs | 108–109 ms | 8.7 ms | 8.6 s |
-| `soak48` investigation 1 | 119.6 ms | 13.8 ms | 12.5 s |
-| `soak48` investigation 2 | 123.9 ms | 13.5 ms | 8.4 s |
-
-
-
 # Evaluation - Crop-Guardians
 
-Mateo Estrada, Juan Gutierrez. CS370 term project, December 2026.
+Mateo Estrada, Juan Gutierrez.
 
 
 ## Setup
