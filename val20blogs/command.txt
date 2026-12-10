@@ -1,0 +1,1 @@
+/home/mateoe/Desktop/cs370/CS370-Term-Project/build/crop_guard --investigate --min-cm=15 --alert-cm=24 --quiet --frames=delete --resource-s=60 --out=data/soak/val20b/events.csv --inv-out=data/soak/val20b/investigations.csv --log=data/soak/val20b/system.log --resources=data/soak/val20b/resources.csv --pid-file=data/soak/val20b/crop_guard.pids --heartbeat-s=120 

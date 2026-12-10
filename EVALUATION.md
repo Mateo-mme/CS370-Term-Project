@@ -11,8 +11,8 @@ Everything was measured on one Raspberry Pi 3 Model B (kernel `6.18.x+rpt-rpi-v8
 |---|---|---|---|
 | `make bench` | interrupts vs. polling (Mechanism B) | Phase 5 | `results/` |
 | HW-INV / HW-FE runs | camera, features, investigations | see `tests/hw/RESULTS.md` | `tests/hw/RESULTS.md` |
-| `val20b` | fault injection | `main`| `soak/val20b/` |
-| `soak48` | the graded soak | `main` | `soak/soak48/` |
+| `val20b` | fault injection | `main`| `val20blogs/` |
+| `soak48` | the graded soak | `main` | `48soaklogs/` |
 
 ## 1: Latency
 
@@ -43,13 +43,14 @@ All of these numbers were measured with the CPU otherwise idle (load average 0.1
 ### What it means
 - The slow tail (tens of ms) shows up in every mode. It comes from saving each row to the SD card with `fsync` in the same loop (fsync p50 3.8 ms, p99 10.8 ms, max 22 ms; `results/README.md`), not from interrupts or polling.
 - The trigger takes about 0.1 s because it waits for 2 close distance readings, 100 ms apart. M2's target was "90 % of captures begin within 1 s of the trigger". The trigger and worker start are well inside 1 s, but we never logged when the camera's first frame is actually captured. Camera startup is part of the 8–12 s total.
-- In `soak48`, handling a PIR edge took 67 µs. The first edge after 31.5 idle hours took 4.4 ms. Distance readings took 23–67 µs (`soak/soak48/events.csv`).
+- In `soak48`, handling a PIR edge took 67 µs. The first edge after 31.5 idle hours took 4.4 ms. Distance readings took 23–67 µs (`48soaklogs/events.csv`).
 
 ## 2: Resource footprint over the 49-hour soak
 
+![RSS and CPU per process over soak48](soak48_resources.png)
 
 ### Data
-Source: `soak/soak48/resources.csv` (one sample per process every 60 s, 2,939 samples each) and the heartbeats in `system.log`.
+Source: `48soaklogs/resources.csv` (one sample per process every 60 s, 2,939 samples each) and the heartbeats in `system.log`.
 
 | Process | RSS min–max | RSS start → end | CPU average / max | Restarts |
 |---|---|---|---|---:|
@@ -100,10 +101,16 @@ We left out the first HW-INV-3 B run, because its first frame shows a blurry red
 - The two mistakes are exactly the two weaknesses that led to the new classifier (section 6): a hand passes a plain foreground threshold, and a bird that shows up late fails the 50 % rule.
 - **Frame level (HW-FE-1, `data/features/hwfe1_20261207/`):** 105 labelled frames (63 print, 42 empty) from 5 runs. Sauvola fg_frac separates them perfectly (AUC 1.0, leave-one-run-out balanced accuracy 1.0). But every positive is a large flat print, and frames from the same run look almost identical, so this is really only 5 independent samples.
 
+### False triggers during the soak
+`soak48` started 2 investigations in 49 h (0.04 per hour). Both said `bird`: Dec 8 at 7:14 PM and Dec 9 at 11:24 AM (Denver time). We did not write down what was in front of the camera at those two times, so we can't say whether they were correct. Even if both were false triggers, the rate is far below M2's target of fewer than 1 per hour.
+
+
+
+
 ## 4: Fault injection
 
 ### Method
-We injected faults in run `val20b`. Raw log: `soak/val20b/system.log`.
+We injected faults in run `val20b`. Raw log: `val20blogs/system.log`.
 
 ### Data
 
@@ -114,6 +121,11 @@ We injected faults in run `val20b`. Raw log: `soak/val20b/system.log`.
 | HC-SR04 gets no echo (ECHO wire pulled) | first timeout at 17:55:08.000Z | `sensor_fault sensor=hcsr04 reason=no_echo readings=10`, 0.9 s later | `motion_only`; an investigation still ran at 17:55:58 | `sensor_recovered down_s=59.8`, restored |
 
 The run ended cleanly (`shutdown … faults=none`), with 0 storage errors and the 13 timeouts from the unplug all recorded.
+
+### The 48-hour run has no injected fault
+We planned the injections for `soak48` and wrote down the steps, but its log (`48soaklogs/system.log`) shows the same sensor pids from start to finish, 0 restarts, 0 faults and 0 range timeouts. The fault handling above therefore comes from the 20-minute `val20b` run, not from the 48-hour run. The soak only pings the HC-SR04 while something is moving (`range=motion`), so if the ECHO wire is pulled while nothing moves, no ping is sent and nothing is detected. Only 2 motion episodes happened in 49 h.
+
+We never injected a physically dead PIR. M2 already said this case can't be detected: with the pull-down, "dead" reads the same as "no motion".
 
 ## 5: Mechanism comparisons
 
@@ -155,6 +167,7 @@ The two mistakes in section 3 led Juan to build a new classifier. It was written
 
 - **No real birds.** Every positive is a printed photo, in one room and one scene. We make no accuracy claim for real birds or outdoor scenes (M2 promised species classification at ≥ 80 %).
 - **The shipped classifier is a single foreground threshold.** It calls a hand, and any dark object near the camera (for example a fox print), a bird.
+- **The 48-hour soak log has no injected fault** (section 4). Fault handling is shown by the 20-minute `val20b` run instead. With `range=motion`, an unplugged HC-SR04 isn't noticed until something moves, and a dead PIR isn't detected at all.
 - **Known bug in the soaked build.** Three lines in `src/pipeline.c` read `edge_ns` in the same function call that sets it, and C doesn't define that order. On a lab PC, gcc gave garbage timestamps. The Pi's compiler happened to get it right (the soak's timestamps and latencies look correct). The fix is on `juan/classifier` (`8925b4d`), not in the frozen build.
 - **Latency was only measured on an idle CPU.** The spec asks for latency distributions on both an idle and a loaded CPU, and we only have the idle half. The `load_cpu_pct` values are the CPU cost of handling events, not latency when other work competes for the CPU. We'd expect a busy CPU to widen the slow tail, especially for interrupts, which depend on the scheduler waking the process up, but we didn't measure it. The benchmark is also a single run on the `ondemand` CPU governor.
 - **Camera timing.** A "1 s" recording held only about 0.7 s of video (21 frames). A full investigation takes 8–14 s, mostly camera startup and software video decoding on the Pi 3B.
